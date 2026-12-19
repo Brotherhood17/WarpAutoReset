@@ -17,7 +17,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$BaseDir = $PSScriptRoot,
+    [string]$BaseDir = '',
     [string]$StateDir = '',
     [string]$ManifestUrl = '',
     [switch]$NoTasks,
@@ -26,6 +26,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 
+if (-not $BaseDir) { $BaseDir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path } }
 if (-not $StateDir) { $StateDir = Join-Path $env:LOCALAPPDATA 'WarpAutoReset' }
 $libPath = Join-Path $BaseDir 'warp-update-lib.ps1'
 if (-not (Test-Path -LiteralPath $libPath)) { exit 1 }
@@ -71,6 +72,11 @@ try {
         $st.LastResult = 'verify_failed'
         Save-WarpUpdateState -S $st -StateDir $StateDir
         exit 2
+    }
+
+    # adopt the manifest's telemetry endpoint so update_ok / update_fail reach the admin panel
+    if ($manifest.PSObject.Properties['telemetry_url'] -and $manifest.telemetry_url) {
+        $script:WarpTelemetryUrl = [string]$manifest.telemetry_url
     }
 
     $target    = [string]$manifest.version

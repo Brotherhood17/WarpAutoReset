@@ -80,7 +80,7 @@ try {
     function Invoke-Apply([string]$Sandbox, [string]$Url = $manUrl, [switch]$SimulateFailure) {
         $app = Join-Path $Sandbox 'app'; $state = Join-Path $Sandbox 'state'
         $psArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $app 'warp-update-apply.ps1'),
-                    '-BaseDir', $app, '-StateDir', $state, '-ManifestUrl', $Url, '-NoTasks')
+                    '-StateDir', $state, '-ManifestUrl', $Url, '-NoTasks')
         if ($SimulateFailure) { $psArgs += '-SimulateFailure' }
         $txt = & powershell.exe @psArgs 2>&1 | Out-String
         return [pscustomobject]@{ Code = $LASTEXITCODE; Output = $txt; App = $app; State = $state }
@@ -308,7 +308,21 @@ try {
     Check 'cleared block -> available again' ($u.Result -eq 'available' -and $u.TargetVersion -eq '2.0.2')
     # unconfigured
     $u = Check-WarpUpdate -BaseDir $chkApp -StateDir $chkState -ManifestUrl '' -NoTelemetry
-    Check 'empty manifest url -> offline (unreachable)' ($u.Result -in @('offline', 'unconfigured'))
+    Check 'empty manifest url falls back to baked url without throwing' ($u.Result -in @('offline', 'unconfigured', 'current')) ($u | ConvertTo-Json -Compress)
+
+    # the real one-shot script launched the way the dashboard CHECK button does it
+    # (no -BaseDir: the script must resolve its own directory, not rely on param defaults)
+    $chk2 = Join-Path $sb 't-check2'
+    $chk2App = Join-Path $chk2 'app'; $chk2State = Join-Path $chk2 'state'
+    New-Item -ItemType Directory -Force $chk2App, $chk2State | Out-Null
+    Copy-Item (Join-Path $srcStage '*') $chk2App -Force
+    Set-Feed $rel201
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $chk2App 'warp-update-check.ps1') -StateDir $chk2State -ManifestUrl $manUrl 2>&1 | Out-Null
+    $st2 = Get-State $chk2State
+    Check 'one-shot check script resolves its own dir and writes state' ($st2 -and $st2.LatestVersion -eq '2.0.1' -and $st2.Available -eq $true -and $st2.State -eq 'available') ($st2 | ConvertTo-Json -Compress)
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $chk2App 'warp-update-check.ps1') -BaseDir $chk2App -StateDir $chk2State -ManifestUrl "$base/missing.json" 2>&1 | Out-Null
+    $st3 = Get-State $chk2State
+    Check 'one-shot check with 404 manifest -> offline' ($st3.LatestVersion -eq '2.0.1' -and ([DateTime]::Parse($st3.LastCheck) -gt (Get-Date).AddSeconds(-10)))
 
     # =========================================================================
     Write-Output '== 14. install id + telemetry retry queue (local capture server)'

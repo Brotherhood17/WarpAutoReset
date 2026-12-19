@@ -13,6 +13,7 @@ $script:WarpUpdatePublicKey = @'
 $script:WarpManifestUrl  = '{{MANIFESTURL}}'
 $script:WarpTelemetryUrl = '{{TELEMETRYURL}}'
 $script:WarpUpdateTask   = 'WarpUpdateApply'
+$script:WarpLibDir       = $PSScriptRoot
 
 function Get-WarpLocalDir {
     param([string]$StateDir = '')
@@ -21,7 +22,8 @@ function Get-WarpLocalDir {
 }
 
 function Get-WarpVersion {
-    param([string]$BaseDir = $PSScriptRoot)
+    param([string]$BaseDir = '')
+    if (-not $BaseDir) { $BaseDir = $script:WarpLibDir }
     $v = ''
     try {
         $f = Join-Path $BaseDir 'VERSION'
@@ -113,7 +115,12 @@ function Get-WarpManifest {
             'Cache-Control' = 'no-cache'
         }
         if ($resp.StatusCode -ne 200) { return $null }
-        return ($resp.Content | ConvertFrom-Json)
+        # GitHub serves release assets as application/octet-stream; PS 5.1 then hands back
+        # a byte array instead of a string, so decode explicitly before parsing.
+        $content = $resp.Content
+        if ($content -is [byte[]]) { $content = [Text.Encoding]::UTF8.GetString($content) }
+        if ($content -is [byte[]]) { $content = [Text.Encoding]::UTF8.GetString([byte[]]$content) }
+        return ([string]$content | ConvertFrom-Json)
     } catch {
         return $null
     }
@@ -193,6 +200,7 @@ function Get-WarpInstallId {
 function Invoke-WarpTelemetryFlush {
     param([string]$StateDir = '', [string]$Url = '')
     try {
+        if (-not $BaseDir) { $BaseDir = $script:WarpLibDir }
         $StateDir = Get-WarpLocalDir $StateDir
         if (-not $Url) { $Url = $script:WarpTelemetryUrl }
         if (-not $Url -or $Url -match '\{\{') { return 0 }
@@ -228,11 +236,12 @@ function Send-WarpTelemetry {
         [string]$Event = 'heartbeat',
         [string]$Target = '',
         [string]$Result = '',
-        [string]$BaseDir = $PSScriptRoot,
+        [string]$BaseDir = '',
         [string]$StateDir = '',
         [string]$Url = ''
     )
     try {
+        if (-not $BaseDir) { $BaseDir = $script:WarpLibDir }
         $StateDir = Get-WarpLocalDir $StateDir
         if (-not $Url) { $Url = $script:WarpTelemetryUrl }
         if (-not $Url -or $Url -match '\{\{') { return }
@@ -265,12 +274,13 @@ function Send-WarpTelemetry {
 
 function Check-WarpUpdate {
     param(
-        [string]$BaseDir = $PSScriptRoot,
+        [string]$BaseDir = '',
         [string]$StateDir = '',
         [string]$ManifestUrl = '',
         [switch]$AutoApply,
         [switch]$NoTelemetry
     )
+    if (-not $BaseDir) { $BaseDir = $script:WarpLibDir }
     $StateDir = Get-WarpLocalDir $StateDir
     if (-not $ManifestUrl) { $ManifestUrl = $script:WarpManifestUrl }
     $state = Get-WarpUpdateState -StateDir $StateDir

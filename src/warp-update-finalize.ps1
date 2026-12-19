@@ -6,10 +6,11 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$BaseDir = $PSScriptRoot,
+    [string]$BaseDir = '',
     [string]$TaskSpec = ''
 )
 $ErrorActionPreference = 'Stop'
+if (-not $BaseDir) { $BaseDir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path } }
 
 $User   = "$env:USERDOMAIN\$env:USERNAME"
 $CmdDir = Join-Path $env:USERPROFILE '.config\opencode\commands'

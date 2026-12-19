@@ -14,3 +14,4 @@ admin/worker/node_modules/
 *.png
 !docs/*.png
 gh-in.txt
+dash-apply-err.txt
