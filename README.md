@@ -1,0 +1,123 @@
+# WARP Auto-Rotate
+
+A fresh Cloudflare WARP exit IP whenever OpenCode hits its free usage limit - or on demand from a dark Windows dashboard with one big button. Signed updates install themselves silently in the background; the installer only needs to run once.
+
+![Dashboard](docs/preview-dashboard.png)
+
+## What it does
+
+- **Automatic rotation** - a background watcher tails the OpenCode log. When a free-usage limit is logged it fires the pre-registered elevated `WarpRotate` task, WARP reconnects and the next message leaves from a new exit IP. OpenCode stays open.
+- **On demand** - press `ROTATE NOW` (or F5) on the dashboard, or type `/rotate` inside OpenCode. Rotations are capped at 6 per hour.
+- **Dashboard** - live egress IP, WARP route badge, watcher uptime, rotation totals, full history (`before -> after`, marked `NEW IP`, `SAME EDGE` or `FAILED`), a COPY IP button, and a footer with the installed version, update state and a CHECK button.
+- **Signed silent updates** - the watcher checks `releases/latest/download/update.json` at startup and roughly every 12 hours. A newer version is downloaded, verified, backed up, swapped and health-checked by the pre-registered elevated `WarpUpdateApply` task - no UAC prompt, no clicks.
+- **Self-healing** - any failure (bad signature, hash mismatch, extra/missing file, swap or health-check error) restores the backup automatically, logs to `update.log` and blocks the failed version locally.
+- **Private admin panel** (optional) - the Cloudflare Worker in `admin/worker` collects anonymous telemetry and serves a token-gated dashboard: active installs, versions in the wild, GitHub release download counts with today / 7-day deltas, update health per version, install table.
+
+## Requirements
+
+- Windows 10/11
+- Cloudflare WARP (the 1.1.1.1 app)
+- OpenCode
+- Windows PowerShell 5.1 (built in) - no extra runtime needed
+
+## Install
+
+1. Grab `WarpAutoReset-Install.bat` from the latest release (or the `dist` folder).
+2. Double-click it. A console flashes briefly, then the setup window opens.
+3. Approve the Windows admin prompt once.
+4. Watch the six real steps finish, then press **Open Dashboard**.
+
+From then on everything - rotation and updates - runs without admin prompts. Re-running the installer later upgrades in place; from 2.0.0 onward future versions arrive by signed auto-update.
+
+## How updates are trusted
+
+- Releases are signed offline with an RSA-4096 key. Only the public key ships in the client (`warp-update-lib.ps1`); the private key never leaves the build machine and is never committed.
+- The signed canonical string covers: schema, version, min_version, task_spec_version, issued, package sha256, size, package url, telemetry url, notes and every file's path/sha256/size.
+- The elevated applier re-fetches the manifest itself (it never trusts a manifest handed to it by the unprivileged watcher), verifies the signature, downloads the zip, checks the zip hash/size, verifies every file hash, rejects extra or missing files, and requires `VERSION` to match the manifest.
+- Installed files live in `%ProgramData%\WarpAutoReset`, writable only by Administrators and SYSTEM. `WarpRotate` and `WarpUpdateApply` only ever run protected scripts from that folder.
+- After the swap the applier restarts the watcher, waits for it to come up (60 s health check) and otherwise rolls back to the backup in `rollback/`.
+- Versions only move forward: an equal or older manifest is ignored; a version below `min_version` triggers a manual-update state instead.
+
+Release assets: `update.json` (signed manifest) and `WarpAutoReset-<version>.zip` (runtime: scripts, icon, `VERSION`).
+
+## Anonymous stats
+
+To make the admin view possible the client sends a small JSON heartbeat to the admin endpoint at startup/update checks:
+
+`{ id, ver, os, event, target, result, ts }`
+
+- `id` is a random GUID generated once per machine and stored in `%LOCALAPPDATA%\WarpAutoReset\install-id`. Delete that file to reset it.
+- `ver` is the installed version, `os` the Windows version string, `event` one of `heartbeat`, `update_ok`, `update_fail`, `target` the version involved, `result` the update outcome or error summary.
+- No file contents, no log lines, no IP address, no username or hostname are stored. The server keeps an install row (first/last seen, version, OS, last event) and an event log.
+- If the endpoint is unreachable, events are queued in `%LOCALAPPDATA%\WarpAutoReset\telemetry-queue.jsonl` (capped at 40) and flushed on the next successful call.
+
+## Dashboard preview
+
+![Setup](docs/preview-installer.png)
+
+## Status console
+
+- `WarpAutoReset-Status.bat` - one-shot snapshot
+- `WarpAutoReset-Status.bat -Watch` - live refresh
+- `WarpAutoReset-Status.bat -Json` - machine-readable snapshot
+
+## Uninstall
+
+```
+WarpAutoReset-Install.bat -Uninstall
+```
+
+Approve the admin prompt. Removes the three scheduled tasks (`WarpRotate`, `WarpAutoReset`, `WarpUpdateApply`), the watcher, the runtime folder, per-user state, the `/rotate` command and the Start Menu shortcut. WARP itself is untouched.
+
+Preview the setup window without installing: `WarpAutoReset-Install.bat -Preview`.
+
+## Repository layout
+
+```
+src/                  runtime scripts + installer source (ASCII-only .ps1 for PS 5.1)
+  warp-autoreset.ps1    watcher: log tail, rotation trigger, update check, heartbeat
+  warp-rotate.ps1       elevated rotation worker (WARP disconnect/connect/verify)
+  request-rotate.ps1    user-level trigger that fires WarpRotate
+  warp-status.ps1       console dashboard / JSON snapshot
+  warp-dashboard.ps1    WPF dashboard
+  warp-update-lib.ps1   signature verify, manifest fetch, state, telemetry helpers
+  warp-update-apply.ps1 elevated applier: verify, backup, swap, health check, rollback
+  warp-update-finalize.ps1  re-registers tasks/shortcut when task_spec_version bumps
+  warp-update-check.ps1 one-shot check launched by the dashboard CHECK button
+  installer.ps1         WPF installer / uninstaller + elevated -Worker
+  warp.ico              app icon
+build.ps1             stages runtime, zips it, signs update.json, assembles dist/
+publish.ps1           creates the GitHub release with gh
+gen-keys.ps1          generates keys/warp-private.xml + keys/warp-public.xml (offline)
+test-update.ps1       offline test matrix (64 checks) against a loopback file server
+admin/worker/         Cloudflare Worker + D1 schema + admin HTML (Wrangler project)
+docs/                 README screenshots
+```
+
+## Build from source
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File gen-keys.ps1   # once; keep keys\ private
+powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1      # -> release\update.json + zip, dist\
+powershell -NoProfile -ExecutionPolicy Bypass -File test-update.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File publish.ps1    # needs gh authenticated
+```
+
+`build.ps1` reads `VERSION`, `repo.txt` (`owner/repo`) and `telemetry.txt` (ping URL, optional), replaces the public key and URLs in the staged `warp-update-lib.ps1`, runs an ASCII gate and parser check on every staged `.ps1`, then signs the manifest.
+
+## Admin worker (private)
+
+`admin/worker` is a Cloudflare Worker + D1 database. Routes:
+
+- `POST /ping` - telemetry ingest (schema-checked, size-capped; nothing about the caller is stored)
+- `GET /admin?token=<ADMIN_TOKEN>` - admin shell (404 without the token)
+- `GET /api/overview|downloads|updates|installs` - JSON, `Authorization: Bearer <ADMIN_TOKEN>` (404 otherwise)
+- Daily cron - snapshots GitHub release download counts into D1 and prunes old events
+
+GitHub download counts come from the public Releases API (15-minute cache); the optional `GITHUB_TOKEN` secret lifts the rate limit. The admin token and repo coordinates are configured with Wrangler; nothing about the panel is linked from this repository's releases.
+
+## Notes
+
+- Rotation changes your exit IP only. If OpenCode's free limit is tied to your account rather than your IP, rotating will not reset it.
+- Cloudflare reassigns from a small pool, so `SAME EDGE` happens; press `ROTATE NOW` again for another roll.
+- Per-user state (watcher log, update state, install id, telemetry queue) lives in `%LOCALAPPDATA%\WarpAutoReset` - never executed.

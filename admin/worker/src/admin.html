@@ -1,0 +1,583 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<title>WARP ADMIN</title>
+<style>
+:root{
+  --bg0:#05090F; --bg1:#0A1522; --card:#0B141F; --card2:#0E1B29; --line:#172A3F; --line2:#22384F;
+  --text:#F2F8FF; --muted:#8FA9C2; --sub:#5F7891; --dim:#6E869D;
+  --cyan:#45E3FF; --blue:#2AA6FF; --green:#3DD68C; --amber:#F5A524; --red:#E5484D;
+  --mono:"Cascadia Mono","Consolas","SFMono-Regular",ui-monospace,monospace;
+}
+*{box-sizing:border-box}
+html,body{min-height:100%}
+body{margin:0;background:radial-gradient(1200px 600px at 12% -10%,#10253B 0%,rgba(16,37,59,0) 60%),linear-gradient(180deg,var(--bg1) 0%,var(--bg0) 100%) fixed;color:var(--text);font:13px/1.45 "Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,sans-serif;-webkit-font-smoothing:antialiased}
+#top{position:sticky;top:0;z-index:10;display:flex;align-items:center;gap:16px;padding:11px 26px;background:rgba(8,19,31,.93);backdrop-filter:blur(10px);border-bottom:1px solid #132335}
+.brand{display:flex;align-items:center;gap:10px;min-width:0}
+.mark{font-size:15px;font-weight:700;letter-spacing:.04em;color:var(--text);white-space:nowrap}
+.sep{width:1px;height:16px;background:var(--line2)}
+.brand-sub{font-size:10.5px;font-weight:600;letter-spacing:.1em;color:#647E97;white-space:nowrap}
+nav{display:flex;gap:4px;margin-left:10px}
+nav button{appearance:none;background:transparent;border:1px solid transparent;color:var(--muted);font:600 11px/1 "Segoe UI",system-ui,sans-serif;letter-spacing:.09em;padding:9px 14px;border-radius:8px;cursor:pointer;transition:background .15s,color .15s}
+nav button:hover{color:var(--text);background:#0E1B29}
+nav button.on{color:#04131D;background:linear-gradient(180deg,#5AE9FF,#2AA6FF);border-color:#45E3FF}
+.meta{margin-left:auto;display:flex;align-items:center;gap:12px}
+#stamp{font:11px var(--mono);color:var(--sub);white-space:nowrap}
+#refresh{appearance:none;background:#0E1B29;border:1px solid var(--line2);color:#D9E9F8;font:600 10.5px "Segoe UI",sans-serif;letter-spacing:.09em;padding:8px 12px;border-radius:8px;cursor:pointer}
+#refresh:hover{border-color:var(--cyan);color:#fff}
+main{max-width:1300px;margin:0 auto;padding:24px 26px 64px}
+.loading{padding:90px 0;text-align:center;color:var(--sub);font:12px var(--mono);letter-spacing:.08em}
+.hero{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:14px}
+.mt{margin-top:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px 18px 16px;min-width:0}
+.label{font-size:10.5px;font-weight:600;letter-spacing:.11em;color:var(--dim)}
+.value{font:700 30px/1.1 var(--mono);color:var(--text);margin-top:8px;letter-spacing:-.01em;white-space:nowrap}
+.value .pct{font-size:18px;font-weight:600;opacity:.75;margin-left:2px}
+.card-sub{margin-top:9px;color:var(--muted);font-size:12px}
+.card-sub b{color:#D9E9F8;font-weight:600}
+.card-foot{margin-top:6px;color:var(--sub);font-size:11.5px}
+.card-foot .mono{color:var(--muted)}
+.card h2{margin:0 0 14px;font:600 10.5px "Segoe UI",sans-serif;letter-spacing:.12em;color:var(--dim);display:flex;align-items:center;gap:8px}
+.card h2 .count{margin-left:auto;font:11px var(--mono);color:var(--sub);letter-spacing:0;font-weight:400}
+.t-cyan{color:var(--cyan)} .t-green{color:var(--green)} .t-amber{color:var(--amber)} .t-red{color:var(--red)} .t-muted{color:var(--sub)}
+.mono{font-family:var(--mono)} .dim{color:var(--dim)} .muted{color:var(--muted)}
+.empty{padding:18px 0 10px;color:var(--sub);font-size:12px;text-align:center}
+.barrow{display:grid;grid-template-columns:86px 1fr 112px;gap:12px;align-items:center;padding:7px 0}
+.barrow .num{text-align:right;font-size:12px;color:#D9E9F8}
+.bar{height:6px;border-radius:3px;background:#12202E;overflow:hidden;min-width:40px}
+.bar>i{display:block;height:100%;border-radius:3px;background:linear-gradient(90deg,#2AA6FF,#5AE9FF)}
+.bar.green>i{background:linear-gradient(90deg,#23A76A,#5AE9A0)}
+.bar.amber>i{background:linear-gradient(90deg,#C9821A,#F5B94A)}
+.bar.red>i{background:linear-gradient(90deg,#B7333A,#F06A6E)}
+.scroll{overflow-x:auto;margin:0 -4px}
+.tbl{width:100%;border-collapse:collapse}
+.tbl th{font-size:10px;letter-spacing:.1em;color:var(--dim);text-align:left;font-weight:600;padding:0 10px 8px;border-bottom:1px solid var(--line2);white-space:nowrap}
+.tbl td{padding:9px 10px;border-bottom:1px solid #101F30;font-size:12.5px;color:#D9E9F8;vertical-align:middle}
+.tbl tr:last-child td{border-bottom:0}
+.tbl td.num,.tbl th.num{text-align:right;font-family:var(--mono);white-space:nowrap}
+.tbl td.result{max-width:420px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:12px}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;background:#0E1B29;border:1px solid var(--line2);font:600 10px "Segoe UI",sans-serif;letter-spacing:.07em;color:var(--muted);white-space:nowrap}
+.pill i{width:6px;height:6px;border-radius:50%;background:var(--dim)}
+.pill.ok{color:#9BEBC6;border-color:#1E4A3A}.pill.ok i{background:var(--green)}
+.pill.fail{color:#FFB3B5;border-color:#4A1E22}.pill.fail i{background:var(--red)}
+.pill.info{color:#A9E8FA;border-color:#1F4A5C}.pill.info i{background:var(--cyan)}
+.pill.warn{color:#F8CE85;border-color:#4A3A1E}.pill.warn i{background:var(--amber)}
+.delta{font:11.5px var(--mono);color:var(--green)}
+.delta.zero{color:var(--sub)}
+.fail{display:grid;grid-template-columns:132px 92px 92px 1fr;gap:10px;align-items:baseline;padding:8px 0;border-bottom:1px solid #101F30;font-size:12px}
+.fail:last-child{border-bottom:0}
+.fail .msg{color:#FFB3B5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.split{display:grid;grid-template-columns:220px 1fr;gap:18px;align-items:center}
+.big-stats{display:flex;gap:22px;flex-wrap:wrap}
+.big-stats .bs .k{font-size:10px;letter-spacing:.1em;color:var(--dim);font-weight:600}
+.big-stats .bs .v{font:700 22px var(--mono);margin-top:4px}
+.rel{border:1px solid var(--line);border-radius:12px;padding:16px 18px 12px;background:#0A1320}
+.rel+.rel{margin-top:12px}
+.rel-head{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:10px}
+.rel-tag{font:700 18px var(--mono);color:var(--text)}
+.rel-name{color:var(--muted);font-size:12px}
+.rel-meta{margin-left:auto;display:flex;gap:12px;align-items:center;flex-wrap:wrap;font-size:11.5px}
+.rel-meta a{color:var(--cyan);text-decoration:none}
+.rel-meta a:hover{text-decoration:underline}
+.chip-total{font:600 11px var(--mono);color:#D9E9F8;background:#0E1B29;border:1px solid var(--line2);border-radius:999px;padding:3px 10px}
+.note{margin-top:16px;color:var(--sub);font-size:11.5px;line-height:1.65}
+.note .mono{color:var(--muted)}
+.errbar{margin-bottom:14px;padding:10px 14px;border:1px solid #4A1E22;background:#1E0E10;color:#FFB3B5;border-radius:10px;font-size:12px}
+.warnbar{margin-bottom:14px;padding:10px 14px;border:1px solid #4A3A1E;background:#1C1509;color:#F8CE85;border-radius:10px;font-size:12px}
+.toolbar{display:flex;align-items:center;gap:12px;margin-bottom:14px;flex-wrap:wrap}
+.toolbar input{flex:1;min-width:220px;background:#0A1320;border:1px solid var(--line2);border-radius:9px;color:var(--text);padding:10px 12px;font:12.5px var(--mono);outline:none}
+.toolbar input:focus{border-color:var(--cyan)}
+.toolbar .hint{color:var(--sub);font-size:11.5px}
+.copybtn{appearance:none;background:transparent;border:0;padding:0;color:#D9E9F8;font:12.5px var(--mono);cursor:pointer;border-bottom:1px dotted #2C4660}
+.copybtn:hover{color:var(--cyan);border-bottom-color:var(--cyan)}
+#gate{position:fixed;inset:0;z-index:50;display:flex;align-items:center;justify-content:center;background:rgba(4,8,14,.82);backdrop-filter:blur(6px);padding:20px}
+#gate[hidden]{display:none}
+.gate-card{width:100%;max-width:420px;background:var(--card);border:1px solid var(--line2);border-radius:16px;padding:26px 24px 22px;display:flex;flex-direction:column;gap:12px}
+.gate-title{font:600 11px "Segoe UI",sans-serif;letter-spacing:.14em;color:var(--dim)}
+.gate-sub{color:var(--muted);font-size:12.5px;line-height:1.55}
+.gate-card input{background:#0A1320;border:1px solid var(--line2);border-radius:9px;color:var(--text);padding:11px 12px;font:13px var(--mono);outline:none}
+.gate-card input:focus{border-color:var(--cyan)}
+.gate-card button{appearance:none;background:linear-gradient(180deg,#5AE9FF,#2AA6FF);border:0;border-radius:9px;color:#04131D;font:700 12px "Segoe UI",sans-serif;letter-spacing:.1em;padding:11px 14px;cursor:pointer}
+.gate-err{color:#FFB3B5;font-size:12px}
+#gate[hidden].gate-err{display:none}
+footer{margin-top:26px;color:#42586E;font-size:10.5px;letter-spacing:.08em;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
+@media(max-width:1040px){.hero{grid-template-columns:repeat(2,minmax(0,1fr))}.grid2{grid-template-columns:1fr}}
+@media(max-width:720px){
+  #top{flex-wrap:wrap;padding:10px 14px;gap:10px}
+  nav{order:3;width:100%;margin-left:0;overflow-x:auto}
+  .meta{margin-left:auto}
+  main{padding:16px 14px 44px}
+  .hero{grid-template-columns:1fr}
+  .value{font-size:26px}
+  .fail{grid-template-columns:1fr 1fr}
+  .barrow{grid-template-columns:74px 1fr 96px}
+}
+</style>
+</head>
+<body>
+<header id="top">
+  <div class="brand">
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 2 L22 12 L12 22 L2 12 Z" stroke="#45E3FF" stroke-width="1.7" stroke-linejoin="round" fill="#0E2233"/><circle cx="12" cy="12" r="3" fill="#45E3FF"/></svg>
+    <span class="mark">L A B I S T A</span>
+    <span class="sep"></span>
+    <span class="brand-sub">WARP ADMIN</span>
+  </div>
+  <nav id="tabs">
+    <button type="button" data-tab="overview" class="on">OVERVIEW</button>
+    <button type="button" data-tab="downloads">DOWNLOADS</button>
+    <button type="button" data-tab="updates">UPDATES</button>
+    <button type="button" data-tab="installs">INSTALLS</button>
+  </nav>
+  <div class="meta">
+    <span id="stamp"></span>
+    <button type="button" id="refresh">REFRESH</button>
+  </div>
+</header>
+
+<main id="view"><div class="loading">CONNECTING...</div>
+<footer><span>LABISTA &middot; WARP AUTO-ROTATE &middot; PRIVATE ADMIN</span><span id="footnote"></span></footer>
+</main>
+
+<div id="gate" hidden>
+  <form id="gateForm" class="gate-card" autocomplete="off">
+    <div class="gate-title">ADMIN TOKEN REQUIRED</div>
+    <div class="gate-sub">Paste the ADMIN_TOKEN to open the panel. It stays in this browser tab only.</div>
+    <input id="gateInput" type="password" placeholder="ADMIN_TOKEN" spellcheck="false" autocomplete="off">
+    <button type="submit">UNLOCK</button>
+    <div id="gateErr" class="gate-err" hidden>Token rejected.</div>
+  </form>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  var KEY = 'warp_admin_token';
+  var state = { token: '', tab: 'overview', data: null, filter: '' };
+  var reqSeq = 0;
+  var $ = function (id) { return document.getElementById(id); };
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function fmtN(v) { var x = Number(v || 0); return isFinite(x) ? x.toLocaleString('en-US') : '0'; }
+  function shortId(id) { return id ? String(id).slice(0, 8) : '--------'; }
+  function pad2(x) { return String(x).padStart(2, '0'); }
+  function parseTs(iso) { var t = Date.parse(iso); return isNaN(t) ? null : t; }
+  function rel(iso) {
+    var t = parseTs(iso); if (t == null) return '&mdash;';
+    var s = Math.max(0, (Date.now() - t) / 1000);
+    if (s < 75) return 'just now';
+    if (s < 4500) return Math.round(s / 60) + 'm ago';
+    if (s < 172800) return Math.round(s / 3600) + 'h ago';
+    return Math.round(s / 86400) + 'd ago';
+  }
+  function abs(iso) {
+    var t = parseTs(iso); if (t == null) return String(iso || '\u2014');
+    var d = new Date(t);
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  }
+  function fmtBytes(b) {
+    b = Number(b || 0);
+    if (b < 1024) return b + ' B';
+    if (b < 1048576) return (b / 1024).toFixed(b < 10240 ? 1 : 0) + ' KB';
+    return (b / 1048576).toFixed(2) + ' MB';
+  }
+  function empty(msg) { return '<div class="empty">' + esc(msg) + '</div>'; }
+  function deltaCell(v) {
+    if (v == null) return '<span class="dim">&mdash;</span>';
+    if (v > 0) return '<span class="delta">+' + fmtN(v) + '</span>';
+    return '<span class="delta zero">+0</span>';
+  }
+  function rateTone(r) { return r == null ? 't-muted' : r >= 95 ? 't-green' : r >= 80 ? 't-amber' : 't-red'; }
+  function rateBarClass(r) { return r == null ? '' : r >= 95 ? 'green' : r >= 80 ? 'amber' : 'red'; }
+
+  function eventPill(ev) {
+    var map = {
+      heartbeat: ['', 'HEARTBEAT'],
+      update_ok: ['ok', 'UPDATE OK'],
+      update_fail: ['fail', 'UPDATE FAILED'],
+      install: ['info', 'INSTALL'],
+      check: ['', 'CHECK']
+    };
+    var m = map[ev] || ['', String(ev || 'event').toUpperCase()];
+    return '<span class="pill ' + m[0] + '"><i></i>' + esc(m[1]) + '</span>';
+  }
+
+  function versionBars(versions) {
+    if (!versions || !versions.length) return empty('no installs reported yet');
+    var max = Math.max.apply(null, versions.map(function (v) { return Number(v.installs) || 0; }).concat([1]));
+    var total = versions.reduce(function (s, v) { return s + (Number(v.installs) || 0); }, 0) || 1;
+    return versions.map(function (v) {
+      var w = Math.max(2, Math.round((Number(v.installs) || 0) / max * 100));
+      return '<div class="barrow"><span class="mono">v' + esc(v.version) + '</span>' +
+        '<span class="bar"><i style="width:' + w + '%"></i></span>' +
+        '<span class="num mono">' + fmtN(v.installs) + ' <span class="dim">&middot; ' + Math.round((Number(v.installs) || 0) / total * 100) + '%</span></span></div>';
+    }).join('');
+  }
+
+  function failureRows(failures) {
+    if (!failures || !failures.length) return empty('no failed updates recorded');
+    return failures.map(function (f) {
+      return '<div class="fail">' +
+        '<span class="mono dim" title="' + esc(f.ts) + '">' + esc(abs(f.ts)) + '</span>' +
+        '<span class="mono">' + esc(shortId(f.install_id)) + '</span>' +
+        '<span class="mono">' + (f.target ? 'v' + esc(f.target) : '<span class="dim">&mdash;</span>') + '</span>' +
+        '<span class="msg" title="' + esc(f.result) + '">' + esc(f.result || 'unknown error') + '</span>' +
+        '</div>';
+    }).join('');
+  }
+
+  function eventTable(events) {
+    if (!events || !events.length) return empty('no events yet');
+    var rows = events.map(function (e) {
+      return '<tr>' +
+        '<td class="mono dim" title="' + esc(e.ts) + '" style="white-space:nowrap">' + esc(abs(e.ts)) + '</td>' +
+        '<td class="mono">' + esc(shortId(e.install_id)) + '</td>' +
+        '<td class="mono">' + (e.ver ? 'v' + esc(e.ver) : '<span class="dim">&mdash;</span>') + '</td>' +
+        '<td>' + eventPill(e.event) + '</td>' +
+        '<td class="mono">' + (e.target ? 'v' + esc(e.target) : '<span class="dim">&mdash;</span>') + '</td>' +
+        '<td class="result" title="' + esc(e.result) + '">' + (esc(e.result) || '<span class="dim">&mdash;</span>') + '</td>' +
+        '</tr>';
+    }).join('');
+    return '<div class="scroll"><table class="tbl"><thead><tr><th>TIME</th><th>INSTALL</th><th>VERSION</th><th>EVENT</th><th>TARGET</th><th>RESULT</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+  }
+
+  function assetTable(assets) {
+    if (!assets || !assets.length) return empty('no assets');
+    var rows = assets.map(function (a) {
+      return '<tr><td class="mono">' + esc(a.name) + '</td><td class="num">' + fmtBytes(a.size) + '</td>' +
+        '<td class="num">' + fmtN(a.downloads) + '</td><td class="num">' + deltaCell(a.today) + '</td><td class="num">' + deltaCell(a.week) + '</td></tr>';
+    }).join('');
+    return '<div class="scroll"><table class="tbl"><thead><tr><th>ASSET</th><th class="num">SIZE</th><th class="num">DOWNLOADS</th><th class="num">TODAY</th><th class="num">7 DAYS</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+  }
+
+  // ---- overview -------------------------------------------------------------
+  function renderOverview(d) {
+    var inst = d.installs || {}, u = d.update || {}, l = d.latest;
+    var rate = u.success_rate_7d;
+    var html = '<section class="hero">';
+
+    html += '<div class="card"><div class="label">ACTIVE INSTALLS &middot; 24H</div>' +
+      '<div class="value">' + fmtN(inst.active_24h) + '</div>' +
+      '<div class="card-sub">7 days <b>' + fmtN(inst.active_7d) + '</b> &nbsp;&middot;&nbsp; all-time <b>' + fmtN(inst.total) + '</b></div>' +
+      '<div class="card-foot">heartbeats in last 24h <span class="mono">' + fmtN(d.heartbeats_24h) + '</span></div></div>';
+
+    html += '<div class="card"><div class="label">UPDATE SUCCESS &middot; 7D</div>' +
+      '<div class="value ' + rateTone(rate) + '">' + (rate == null ? '&mdash;' : rate + '<span class="pct">%</span>') + '</div>' +
+      '<div class="card-sub">applied <b class="t-green">' + fmtN(u.ok_7d) + '</b> &nbsp;&middot;&nbsp; failed <b class="t-red">' + fmtN(u.fail_7d) + '</b></div>' +
+      '<div class="card-foot">all-time rate <span class="mono">' + (u.success_rate_all == null ? '&mdash;' : u.success_rate_all + '%') + '</span> &middot; <span class="mono">' + fmtN(u.ok_all) + '</span> ok / <span class="mono">' + fmtN(u.fail_all) + '</span> failed</div></div>';
+
+    if (l) {
+      html += '<div class="card"><div class="label">LATEST RELEASE</div>' +
+        '<div class="value t-cyan">v' + esc(l.version || l.tag) + '</div>' +
+        '<div class="card-sub">downloads <b>' + fmtN(l.total) + '</b> &nbsp;&middot;&nbsp; today <b class="t-green">' + (l.today == null ? '&mdash;' : '+' + fmtN(l.today)) + '</b> &nbsp;&middot;&nbsp; 7d <b class="t-green">' + (l.week == null ? '&mdash;' : '+' + fmtN(l.week)) + '</b></div>' +
+        '<div class="card-foot">published <span class="mono">' + esc(abs(l.published_at)) + '</span></div></div>';
+    } else {
+      html += '<div class="card"><div class="label">LATEST RELEASE</div><div class="value t-muted">&mdash;</div><div class="card-sub">no GitHub release reachable</div><div class="card-foot">check GITHUB_REPO and the optional GITHUB_TOKEN secret</div></div>';
+    }
+
+    var vers = d.versions || [];
+    var totalInst = vers.reduce(function (s, v) { return s + (Number(v.installs) || 0); }, 0);
+    var top = vers[0];
+    html += '<div class="card"><div class="label">VERSIONS IN THE WILD</div>' +
+      '<div class="value">' + fmtN(vers.length) + '</div>' +
+      '<div class="card-sub">' + (top ? 'top build <b class="mono">v' + esc(top.version) + '</b> &middot; <b>' + (totalInst ? Math.round(top.installs / totalInst * 100) : 0) + '%</b> of installs' : 'no installs yet') + '</div>' +
+      '<div class="card-foot">' + (totalInst ? fmtN(totalInst) + ' tracked installs' : 'waiting for first heartbeat') + '</div></div>';
+    html += '</section>';
+
+    var dlErr = d.downloads && d.downloads.error ? d.downloads.error : '';
+    if (dlErr) html += '<div class="warnbar mt">GitHub release data unavailable right now (' + esc(dlErr) + ') &mdash; download numbers may be stale.</div>';
+
+    html += '<section class="grid2">';
+    html += '<div class="card"><h2>VERSIONS IN THE WILD <span class="count">' + fmtN(totalInst) + ' installs</span></h2>' + versionBars(vers) + '</div>';
+    html += '<div class="card"><h2>LATEST RELEASE DOWNLOADS <span class="count">' + (l ? fmtN(l.total) + ' total' : '') + '</span></h2>' + (l ? assetTable(l.assets) : empty('no release data')) + '</div>';
+    html += '</section>';
+
+    html += '<section class="grid2">';
+    html += '<div class="card"><h2>UPDATE HEALTH <span class="count">' + (u.success_rate_all == null ? 'no attempts yet' : 'all-time ' + u.success_rate_all + '%') + '</span></h2>' +
+      '<div class="big-stats">' +
+      '<div class="bs"><div class="k">SUCCESS RATE 7D</div><div class="v ' + rateTone(rate) + '">' + (rate == null ? '&mdash;' : rate + '%') + '</div></div>' +
+      '<div class="bs"><div class="k">APPLIED 7D</div><div class="v t-green">' + fmtN(u.ok_7d) + '</div></div>' +
+      '<div class="bs"><div class="k">FAILED 7D</div><div class="v ' + (u.fail_7d ? 't-red' : 't-muted') + '">' + fmtN(u.fail_7d) + '</div></div>' +
+      '<div class="bs"><div class="k">FAILED ALL-TIME</div><div class="v ' + (u.fail_all ? 't-amber' : 't-muted') + '">' + fmtN(u.fail_all) + '</div></div>' +
+      '</div><div style="height:12px"></div>' + failureRows(u.recent_failures) + '</div>';
+    html += '<div class="card"><h2>RECENT ACTIVITY <span class="count">last ' + fmtN((d.recent_events || []).length) + '</span></h2>' + eventTable(d.recent_events || []) + '</div>';
+    html += '</section>';
+
+    return html;
+  }
+
+  // ---- downloads ------------------------------------------------------------
+  function renderDownloads(d) {
+    var b = d.baselines || {};
+    var t = d.totals || {};
+    var html = '';
+    if (d.error) html += '<div class="warnbar">GitHub release data unavailable right now (' + esc(d.error) + ') &mdash; showing the last cached snapshot.</div>';
+    html += '<section class="hero">' +
+      '<div class="card"><div class="label">TOTAL DOWNLOADS</div><div class="value">' + fmtN(t.downloads) + '</div><div class="card-sub">all releases &middot; all assets</div></div>' +
+      '<div class="card"><div class="label">TODAY</div><div class="value ' + (t.today ? 't-green' : 't-muted') + '">' + (t.today == null ? '&mdash;' : '+' + fmtN(t.today)) + '</div><div class="card-sub">' + (b.today_baseline ? 'since <span class="mono">' + esc(b.today_baseline) + '</span> snapshot' : 'no earlier snapshot yet') + '</div></div>' +
+      '<div class="card"><div class="label">LAST 7 DAYS</div><div class="value ' + (t.week ? 't-green' : 't-muted') + '">' + (t.week == null ? '&mdash;' : '+' + fmtN(t.week)) + '</div><div class="card-sub">' + (b.week_baseline ? 'since <span class="mono">' + esc(b.week_baseline) + '</span> snapshot' : 'needs 7 days of snapshots') + '</div></div>' +
+      '<div class="card"><div class="label">RELEASES</div><div class="value">' + fmtN((d.releases || []).length) + '</div><div class="card-sub">tracked on GitHub</div></div>' +
+      '</section>';
+
+    var rels = d.releases || [];
+    html += '<div class="mt">';
+    if (!rels.length) {
+      html += '<div class="card">' + empty('no releases found yet') + '</div>';
+    } else {
+      html += rels.map(function (r) {
+        return '<div class="rel"><div class="rel-head">' +
+          '<span class="rel-tag">' + esc(r.tag) + '</span>' +
+          (r.prerelease ? '<span class="pill warn"><i></i>PRE-RELEASE</span>' : '') +
+          '<span class="rel-name">' + esc(r.name) + '</span>' +
+          '<span class="rel-meta">' +
+          '<span class="dim">published ' + esc(abs(r.published_at)) + '</span>' +
+          '<span class="chip-total">' + fmtN(r.total) + ' downloads</span>' +
+          (r.today != null ? '<span class="delta">+' + fmtN(r.today) + ' today</span>' : '') +
+          (r.week != null ? '<span class="delta">+' + fmtN(r.week) + ' 7d</span>' : '') +
+          (r.html_url ? '<a href="' + esc(r.html_url) + '" target="_blank" rel="noreferrer">release &#8599;</a>' : '') +
+          '</span></div>' +
+          assetTable(r.assets) + '</div>';
+      }).join('');
+    }
+    html += '</div>';
+
+    var snapNote = b.first_snapshot
+      ? 'Download counts come from the GitHub releases API (cached 15 minutes). Deltas compare against daily D1 snapshots: today\'s baseline is the latest snapshot before today' + (b.today_baseline ? ' (<span class="mono">' + esc(b.today_baseline) + '</span>)' : '') + '; the 7-day baseline is the snapshot from 7 days ago' + (b.week_baseline ? ' (<span class="mono">' + esc(b.week_baseline) + '</span>)' : ' &mdash; not available yet') + '. Snapshots recorded: <span class="mono">' + fmtN(b.snapshot_count) + '</span>, first <span class="mono">' + esc(b.first_snapshot) + '</span>.'
+      : 'Download counts come from the GitHub releases API (cached 15 minutes). No snapshots recorded yet &mdash; today and 7-day deltas appear once the daily snapshot has at least one prior day to compare against.';
+    html += '<div class="note">' + snapNote + '</div>';
+    return html;
+  }
+
+  // ---- updates --------------------------------------------------------------
+  function renderUpdates(d) {
+    var t = d.totals || {};
+    var html = '';
+    html += '<section class="hero">' +
+      '<div class="card"><div class="label">SUCCESS RATE &middot; 7D</div><div class="value ' + rateTone(t.success_rate_7d) + '">' + (t.success_rate_7d == null ? '&mdash;' : t.success_rate_7d + '<span class="pct">%</span>') + '</div><div class="card-sub">applied <b class="t-green">' + fmtN(t.ok_7d) + '</b> &middot; failed <b class="t-red">' + fmtN(t.fail_7d) + '</b></div></div>' +
+      '<div class="card"><div class="label">UPDATES APPLIED &middot; ALL TIME</div><div class="value t-green">' + fmtN(t.ok_all) + '</div><div class="card-sub">signed bundles applied + health checked</div></div>' +
+      '<div class="card"><div class="label">UPDATES FAILED &middot; ALL TIME</div><div class="value ' + (t.fail_all ? 't-red' : 't-muted') + '">' + fmtN(t.fail_all) + '</div><div class="card-sub">rolled back to the previous version</div></div>' +
+      '<div class="card"><div class="label">SUCCESS RATE &middot; ALL TIME</div><div class="value ' + rateTone(t.success_rate_all) + '">' + (t.success_rate_all == null ? '&mdash;' : t.success_rate_all + '<span class="pct">%</span>') + '</div><div class="card-sub">across every attempted update</div></div>' +
+      '</section>';
+
+    var vers = d.versions || [];
+    html += '<div class="card mt"><h2>UPDATE HEALTH PER VERSION <span class="count">' + fmtN(vers.length) + ' versions</span></h2>';
+    if (!vers.length) {
+      html += empty('no installs or update events yet');
+    } else {
+      var rows = vers.map(function (v) {
+        var rate = v.success_rate;
+        return '<tr>' +
+          '<td class="mono" style="font-weight:600">v' + esc(v.version) + '</td>' +
+          '<td class="num">' + fmtN(v.installs) + '</td>' +
+          '<td class="num t-green">' + fmtN(v.ok) + '</td>' +
+          '<td class="num ' + (v.fail ? 't-red' : 'dim') + '">' + fmtN(v.fail) + '</td>' +
+          '<td style="min-width:150px"><div style="display:flex;align-items:center;gap:10px"><span class="mono ' + rateTone(rate) + '" style="min-width:46px">' + (rate == null ? '&mdash;' : rate + '%') + '</span><span class="bar ' + rateBarClass(rate) + '" style="flex:1"><i style="width:' + (rate == null ? 0 : Math.max(2, rate)) + '%"></i></span></div></td>' +
+          '<td class="mono dim" style="white-space:nowrap">' + (v.last_ok ? esc(abs(v.last_ok)) : '&mdash;') + '</td>' +
+          '<td class="mono dim" style="white-space:nowrap">' + (v.last_fail ? esc(abs(v.last_fail)) : '&mdash;') + '</td>' +
+          '</tr>';
+      }).join('');
+      html += '<div class="scroll"><table class="tbl"><thead><tr><th>VERSION</th><th class="num">INSTALLS</th><th class="num">APPLIED</th><th class="num">FAILED</th><th>SUCCESS RATE</th><th>LAST OK</th><th>LAST FAIL</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+    }
+    html += '</div>';
+
+    html += '<div class="card mt"><h2>RECENT FAILURES <span class="count">last ' + fmtN((d.failures || []).length) + '</span></h2>' + failureRows(d.failures) + '</div>';
+    html += '<div class="note">Applied = a signed bundle verified, swapped in and passed the post-update health check. Failed = verification, swap or health check failed and the backup was restored; that target version is blocked locally so the client does not retry it in a loop.</div>';
+    return html;
+  }
+
+  // ---- installs -------------------------------------------------------------
+  function renderInstalls(d) {
+    var list = d.installs || [];
+    var html = '<div class="card">';
+    html += '<div class="toolbar"><input id="instFilter" type="search" placeholder="filter by id, version, OS, event, result..." value="' + esc(state.filter) + '" spellcheck="false" autocomplete="off">' +
+      '<span class="hint" id="instCount">' + fmtN(list.length) + ' of ' + fmtN(d.total) + ' installs</span></div>';
+    if (!list.length) {
+      html += empty('no installs have checked in yet');
+    } else {
+      var rows = list.map(function (x) {
+        var search = [x.id, x.version, x.os, x.last_event, x.last_result].join(' ').toLowerCase();
+        return '<tr data-search="' + esc(search) + '">' +
+          '<td><button type="button" class="copybtn" data-copy="' + esc(x.id) + '" title="' + esc(x.id) + ' - click to copy">' + esc(shortId(x.id)) + '</button></td>' +
+          '<td class="mono">' + (x.version ? 'v' + esc(x.version) : '<span class="dim">&mdash;</span>') + '</td>' +
+          '<td class="dim" style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(x.os) + '">' + (esc(x.os) || '&mdash;') + '</td>' +
+          '<td class="mono dim" style="white-space:nowrap">' + esc(abs(x.first_seen)) + '</td>' +
+          '<td class="mono" style="white-space:nowrap" title="' + esc(x.last_seen) + '">' + esc(rel(x.last_seen)) + ' <span class="dim">&middot; ' + esc(abs(x.last_seen)) + '</span></td>' +
+          '<td>' + (x.last_event ? eventPill(x.last_event) : '<span class="dim">&mdash;</span>') + '</td>' +
+          '<td class="result" title="' + esc(x.last_result) + '">' + (esc(x.last_result) || '<span class="dim">&mdash;</span>') + '</td>' +
+          '</tr>';
+      }).join('');
+      html += '<div class="scroll"><table class="tbl" id="instTable"><thead><tr><th>INSTALL</th><th>VERSION</th><th>OS</th><th>FIRST SEEN</th><th>LAST SEEN</th><th>LAST EVENT</th><th>LAST RESULT</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+    }
+    html += '</div>';
+    html += '<div class="note">Install ids are random GUIDs generated per machine at first launch (no hardware, account or network identifiers). Click an id to copy it. "Last seen" updates on every heartbeat, about twice a day.</div>';
+    return html;
+  }
+
+  function wireInstalls() {
+    var input = $('instFilter');
+    if (!input) return;
+    function apply() {
+      state.filter = input.value;
+      var q = state.filter.trim().toLowerCase();
+      var rows = document.querySelectorAll('#instTable tbody tr');
+      var shown = 0;
+      for (var i = 0; i < rows.length; i++) {
+        var hit = !q || rows[i].getAttribute('data-search').indexOf(q) >= 0;
+        rows[i].style.display = hit ? '' : 'none';
+        if (hit) shown++;
+      }
+      var c = $('instCount');
+      if (c) c.textContent = fmtN(shown) + ' of ' + fmtN(state.data.total) + ' installs';
+    }
+    input.addEventListener('input', apply);
+    if (state.filter) apply();
+  }
+
+  var TABS = {
+    overview: { path: '/api/overview', render: renderOverview },
+    downloads: { path: '/api/downloads', render: renderDownloads },
+    updates: { path: '/api/updates', render: renderUpdates },
+    installs: { path: '/api/installs', render: renderInstalls }
+  };
+
+  // ---- plumbing -------------------------------------------------------------
+  function showGate(msg) {
+    var g = $('gate');
+    g.hidden = false;
+    $('gateErr').hidden = !msg;
+    try { $('gateInput').focus(); } catch (e) { }
+  }
+  function hideGate() { $('gate').hidden = true; }
+
+  async function api(path) {
+    var res = await fetch(path, {
+      method: 'GET',
+      cache: 'no-store',
+      headers: { 'Authorization': 'Bearer ' + state.token }
+    });
+    if (res.status === 404 || res.status === 401) { showGate(true); throw new Error('unauthorized'); }
+    if (!res.ok) {
+      var text = '';
+      try { text = (await res.text()).slice(0, 160); } catch (e) { }
+      throw new Error('HTTP ' + res.status + (text ? ' ' + text : ''));
+    }
+    return res.json();
+  }
+
+  function render() {
+    var d = state.data;
+    if (!d) return;
+    var def = TABS[state.tab];
+    $('view').innerHTML = def.render(d);
+    if (state.tab === 'installs') wireInstalls();
+    var note = $('footnote');
+    if (note) note.textContent = 'generated ' + abs(d.generated_at);
+  }
+
+  async function load() {
+    if (!state.token) { showGate(false); return; }
+    var tab = state.tab;
+    var seq = ++reqSeq;
+    try {
+      var d = await api(TABS[tab].path);
+      if (seq !== reqSeq || tab !== state.tab) return;
+      state.data = d;
+      hideGate();
+      var now = new Date();
+      $('stamp').textContent = 'synced ' + pad2(now.getHours()) + ':' + pad2(now.getMinutes()) + ':' + pad2(now.getSeconds()) + ' \u00b7 auto 30s';
+      render();
+    } catch (err) {
+      if (seq !== reqSeq || tab !== state.tab) return;
+      if (String(err.message) === 'unauthorized') {
+        if (state.data) state.data = null;
+        $('view').innerHTML = '<div class="loading">TOKEN REQUIRED</div>';
+        return;
+      }
+      var view = $('view');
+      if (!state.data) {
+        view.innerHTML = '<div class="errbar">Could not load data: ' + esc(err.message) + '</div><div class="loading">retrying in 30s &middot; press REFRESH to retry now</div>';
+      } else {
+        var old = view.querySelector('.errbar');
+        if (old) old.remove();
+        view.insertAdjacentHTML('afterbegin', '<div class="errbar">Refresh failed: ' + esc(err.message) + ' &mdash; showing last data.</div>');
+      }
+    }
+  }
+
+  function setTab(tab) {
+    if (!TABS[tab] || tab === state.tab) return;
+    state.tab = tab;
+    state.data = null;
+    reqSeq++;
+    var btns = document.querySelectorAll('#tabs button');
+    for (var i = 0; i < btns.length; i++) btns[i].classList.toggle('on', btns[i].getAttribute('data-tab') === tab);
+    $('view').innerHTML = '<div class="loading">LOADING...</div>';
+    load();
+  }
+
+  // ---- boot -----------------------------------------------------------------
+  (function boot() {
+    try {
+      var p = new URLSearchParams(location.search);
+      var qt = p.get('token');
+      if (qt) {
+        state.token = qt;
+        try { sessionStorage.setItem(KEY, qt); } catch (e) { }
+        p.delete('token');
+        var qs = p.toString();
+        history.replaceState(null, '', location.pathname + (qs ? '?' + qs : '') + location.hash);
+      } else {
+        state.token = sessionStorage.getItem(KEY) || '';
+      }
+    } catch (e) { }
+
+    var btns = document.querySelectorAll('#tabs button');
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].addEventListener('click', function () { setTab(this.getAttribute('data-tab')); });
+    }
+    $('refresh').addEventListener('click', function () { load(); });
+    $('gateForm').addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var v = $('gateInput').value.trim();
+      if (!v) return;
+      state.token = v;
+      try { sessionStorage.setItem(KEY, v); } catch (e) { }
+      $('gateInput').value = '';
+      hideGate();
+      state.data = null;
+      load();
+    });
+    document.addEventListener('click', async function (ev) {
+      var btn = ev.target.closest ? ev.target.closest('[data-copy]') : null;
+      if (!btn) return;
+      var text = btn.getAttribute('data-copy');
+      var ok = false;
+      try { await navigator.clipboard.writeText(text); ok = true; } catch (e) {
+        try {
+          var ta = document.createElement('textarea');
+          ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+          document.body.appendChild(ta); ta.select();
+          ok = document.execCommand('copy'); ta.remove();
+        } catch (e2) { }
+      }
+      var old = btn.textContent;
+      btn.textContent = ok ? 'copied' : 'copy failed';
+      setTimeout(function () { btn.textContent = old; }, 1100);
+    });
+    setInterval(function () { if (!document.hidden && state.token) load(); }, 30000);
+    document.addEventListener('visibilitychange', function () { if (!document.hidden && state.token) load(); });
+
+    if (state.token) load(); else showGate(false);
+  })();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,16 @@
+# never commit signing keys or build scratch
+keys/
+stage/
+release/
+tools/
+sandbox*/
+status-sandbox/
+admin/worker/.wrangler/
+admin/worker/node_modules/
+
+# logs, screenshots, scratch
+*.log
+*.err
+*.png
+!docs/*.png
+gh-in.txt

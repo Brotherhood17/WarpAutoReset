@@ -1,0 +1,461 @@
+// warp-autoreset-admin - Cloudflare Worker + D1 backend for the private admin panel.
+//
+// Routes:
+//   POST /ping                anonymous telemetry from WARP Auto-Rotate clients
+//   GET  /admin?token=...     admin shell (404 without ADMIN_TOKEN)
+//   GET  /api/overview        gated by "Authorization: Bearer <ADMIN_TOKEN>"
+//   GET  /api/downloads       release asset download counts + deltas (GitHub API, 15 min cache)
+//   GET  /api/updates         update health per version
+//   GET  /api/installs        install table
+//
+// Secrets: ADMIN_TOKEN (required), GITHUB_TOKEN (optional, read-only, lifts API rate limit)
+// Vars:    GITHUB_REPO ("owner/repo")
+// Cron:    daily snapshot of GitHub download counts into D1 (snapshots), events pruned
+
+import ADMIN_HTML from './admin.html';
+
+const CACHE_KEY = 'releases';
+const CACHE_MS = 15 * 60 * 1000;
+const EVENT_NAMES = new Set(['heartbeat', 'update_ok', 'update_fail', 'install', 'check']);
+
+function nowIso() { return new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'); }
+function utcDay(offsetDays = 0) {
+  const d = new Date(Date.now() + offsetDays * 86400000);
+  return d.toISOString().slice(0, 10);
+}
+
+function notFound() {
+  return new Response('Not Found', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' } });
+}
+function json(data, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }
+  });
+}
+
+// ---- auth ------------------------------------------------------------------
+
+async function sha256(text) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return new Uint8Array(buf);
+}
+async function tokenMatches(given, expected) {
+  if (!given || !expected) return false;
+  const a = await sha256(String(given));
+  const b = await sha256(String(expected));
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+  return diff === 0;
+}
+
+// ---- /ping -----------------------------------------------------------------
+
+function clean(value, maxLen, re) {
+  const s = String(value == null ? '' : value).trim();
+  if (s.length > maxLen) return '';
+  return re.test(s) ? s : '';
+}
+
+async function handlePing(request, env) {
+  if (request.method !== 'POST') return new Response('Method Not Allowed', { status: 405, headers: { Allow: 'POST' } });
+  const ct = request.headers.get('content-type') || '';
+  if (!ct.toLowerCase().includes('application/json')) return new Response(null, { status: 415 });
+  let raw = '';
+  try { raw = await request.text(); } catch { return new Response(null, { status: 400 }); }
+  if (raw.length > 4096) return new Response(null, { status: 413 });
+  let body;
+  try { body = JSON.parse(raw); } catch { return new Response(null, { status: 400 }); }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return new Response(null, { status: 400 });
+
+  const id = String(body.id || '').toLowerCase();
+  if (!/^[0-9a-f]{32}$/.test(id)) return new Response(null, { status: 400 });
+
+  const ver = clean(body.ver, 24, /^[0-9A-Za-z._-]*$/);
+  const os = clean(body.os, 100, /^[ -~]*$/);
+  let event = clean(body.event, 24, /^[a-z_]{1,24}$/);
+  if (!EVENT_NAMES.has(event)) event = event ? 'other' : 'heartbeat';
+  const target = clean(body.target, 24, /^[0-9A-Za-z._-]*$/);
+  const result = clean(body.result, 200, /^[ -~]*$/);
+
+  const now = Date.now();
+  const serverTs = nowIso();
+  let ts = serverTs;
+  if (typeof body.ts === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/.test(body.ts)) {
+    const t = Date.parse(body.ts);
+    if (!Number.isNaN(t) && t <= now + 5 * 60000 && t >= now - 60 * 86400000) ts = new Date(t).toISOString().replace(/\.\d{3}Z$/, 'Z');
+  }
+
+  try {
+    const stmts = [
+      env.DB.prepare(
+        `INSERT INTO installs (id, first_seen, last_seen, version, os, last_event, last_result)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           last_seen   = excluded.last_seen,
+           version     = CASE WHEN excluded.version <> '' THEN excluded.version ELSE installs.version END,
+           os          = CASE WHEN excluded.os <> '' THEN excluded.os ELSE installs.os END,
+           last_event  = excluded.last_event,
+           last_result = excluded.last_result`
+      ).bind(id, serverTs, serverTs, ver, os, event, result),
+      env.DB.prepare(`INSERT INTO events (install_id, ts, ver, event, target, result) VALUES (?, ?, ?, ?, ?, ?)`)
+        .bind(id, ts, ver, event, target, result)
+    ];
+    const out = await env.DB.batch(stmts);
+    for (const r of out) if (!r.success) return new Response(null, { status: 503 });
+    return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
+  } catch (e) {
+    return new Response(null, { status: 503 });
+  }
+}
+
+// ---- GitHub releases + snapshots -------------------------------------------
+
+function normReleases(arr) {
+  return (Array.isArray(arr) ? arr : [])
+    .filter(r => r && !r.draft && r.tag_name)
+    .map(r => ({
+      tag: String(r.tag_name),
+      version: String(r.tag_name).replace(/^v/i, ''),
+      name: String(r.name || r.tag_name),
+      published_at: String(r.published_at || ''),
+      prerelease: !!r.prerelease,
+      html_url: String(r.html_url || ''),
+      assets: (Array.isArray(r.assets) ? r.assets : []).map(a => ({
+        name: String(a.name || ''),
+        size: Number(a.size || 0),
+        downloads: Number(a.download_count || 0)
+      }))
+    }))
+    .sort((a, b) => String(b.published_at).localeCompare(String(a.published_at)));
+}
+
+async function readCache(env, key) {
+  try {
+    const row = await env.DB.prepare('SELECT fetched_at, body FROM gh_cache WHERE k = ?').bind(key).first();
+    if (!row) return null;
+    return { fetchedAt: row.fetched_at, body: JSON.parse(row.body) };
+  } catch { return null; }
+}
+
+async function writeSnapshot(env, releases) {
+  try {
+    const day = utcDay(0);
+    const data = JSON.stringify(releases.map(r => ({
+      tag: r.tag,
+      assets: r.assets.map(a => ({ name: a.name, downloads: a.downloads }))
+    })));
+    await env.DB.prepare(
+      `INSERT INTO snapshots (day, taken_at, data) VALUES (?, ?, ?)
+       ON CONFLICT(day) DO UPDATE SET taken_at = excluded.taken_at, data = excluded.data`
+    ).bind(day, nowIso(), data).run();
+  } catch { }
+}
+
+async function getReleases(env, force = false) {
+  const cached = await readCache(env, CACHE_KEY);
+  const age = cached ? Date.now() - Date.parse(cached.fetchedAt) : Infinity;
+  if (!force && cached && age >= 0 && age < CACHE_MS) {
+    return { releases: cached.body, fetched_at: cached.fetchedAt, stale: false, cache_age_ms: age };
+  }
+  const repo = env.GITHUB_REPO || 'Brotherhood17/WarpAutoReset';
+  let fresh = null;
+  try {
+    const headers = {
+      'Accept': 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': 'WarpAutoReset-Admin'
+    };
+    if (env.GITHUB_TOKEN) headers['Authorization'] = 'Bearer ' + env.GITHUB_TOKEN;
+    const res = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=100`, { headers });
+    if (res.ok) {
+      fresh = normReleases(await res.json());
+    }
+  } catch { fresh = null; }
+
+  if (fresh) {
+    const at = nowIso();
+    try {
+      await env.DB.prepare(
+        `INSERT INTO gh_cache (k, fetched_at, body) VALUES (?, ?, ?)
+         ON CONFLICT(k) DO UPDATE SET fetched_at = excluded.fetched_at, body = excluded.body`
+      ).bind(CACHE_KEY, at, JSON.stringify(fresh)).run();
+    } catch { }
+    await writeSnapshot(env, fresh);
+    return { releases: fresh, fetched_at: at, stale: false, cache_age_ms: 0 };
+  }
+  if (cached) return { releases: cached.body, fetched_at: cached.fetchedAt, stale: true, cache_age_ms: age };
+  return { releases: [], fetched_at: '', stale: true, cache_age_ms: 0, error: 'github fetch failed' };
+}
+
+async function getBaselines(env) {
+  const today = utcDay(0);
+  const weekCut = utcDay(-7);
+  const info = { today_baseline: null, week_baseline: null, first_snapshot: null, last_snapshot: null, snapshot_count: 0 };
+  let daily = null, weekly = null;
+  try {
+    const rows = await env.DB.prepare('SELECT day, data FROM snapshots WHERE day < ? ORDER BY day DESC LIMIT 400').bind(today).all();
+    const list = rows.results || [];
+    if (!list.length) return { daily: null, weekly: null, info };
+    const parse = (row) => {
+      try {
+        const arr = JSON.parse(row.data);
+        const map = {};
+        for (const r of arr) {
+          map[r.tag] = {};
+          for (const a of (r.assets || [])) map[r.tag][a.name] = a.downloads;
+        }
+        return map;
+      } catch { return {}; }
+    };
+    daily = { day: list[0].day, map: parse(list[0]) };
+    const wrow = list.find(r => r.day <= weekCut);
+    if (wrow) weekly = { day: wrow.day, map: parse(wrow) };
+    info.today_baseline = list[0].day;
+    info.week_baseline = wrow ? wrow.day : null;
+    info.first_snapshot = list[list.length - 1].day;
+    info.last_snapshot = list[0].day;
+    info.snapshot_count = list.length;
+  } catch { }
+  return { daily, weekly, info };
+}
+
+function assetDelta(baseline, tag, name, current) {
+  if (!baseline) return null;
+  const t = baseline.map[tag];
+  const base = t && typeof t[name] === 'number' ? t[name] : 0;
+  return Math.max(0, current - base);
+}
+
+function withDeltas(releases, baselines) {
+  let totalAll = 0, totalToday = 0, totalWeek = 0;
+  let anyToday = !!baselines.daily, anyWeek = !!baselines.weekly;
+  const out = releases.map(r => {
+    let rTotal = 0, rToday = 0, rWeek = 0;
+    const assets = r.assets.map(a => {
+      const today = assetDelta(baselines.daily, r.tag, a.name, a.downloads);
+      const week = assetDelta(baselines.weekly, r.tag, a.name, a.downloads);
+      rTotal += a.downloads;
+      rToday += today || 0;
+      rWeek += week || 0;
+      return { name: a.name, size: a.size, downloads: a.downloads, today, week };
+    });
+    totalAll += rTotal; totalToday += rToday; totalWeek += rWeek;
+    return Object.assign({}, r, { assets, total: rTotal, today: anyToday ? rToday : null, week: anyWeek ? rWeek : null });
+  });
+  return { releases: out, totals: { downloads: totalAll, today: anyToday ? totalToday : null, week: anyWeek ? totalWeek : null } };
+}
+
+// ---- /api/* ----------------------------------------------------------------
+
+function pct(ok, fail) {
+  const n = ok + fail;
+  if (!n) return null;
+  return Math.round((ok / n) * 1000) / 10;
+}
+
+async function apiOverview(env) {
+  const now = Date.now();
+  const d24 = new Date(now - 86400000).toISOString();
+  const d7 = new Date(now - 7 * 86400000).toISOString();
+
+  const batch = await env.DB.batch([
+    env.DB.prepare(
+      `SELECT COUNT(*) AS total,
+              SUM(CASE WHEN last_seen >= ? THEN 1 ELSE 0 END) AS a24,
+              SUM(CASE WHEN last_seen >= ? THEN 1 ELSE 0 END) AS a7
+       FROM installs`).bind(d24, d7),
+    env.DB.prepare(`SELECT version, COUNT(*) AS installs FROM installs GROUP BY version ORDER BY installs DESC, version DESC`),
+    env.DB.prepare(
+      `SELECT SUM(CASE WHEN event = 'update_ok' THEN 1 ELSE 0 END) AS ok_all,
+              SUM(CASE WHEN event = 'update_fail' THEN 1 ELSE 0 END) AS fail_all,
+              SUM(CASE WHEN event = 'update_ok' AND ts >= ? THEN 1 ELSE 0 END) AS ok_7d,
+              SUM(CASE WHEN event = 'update_fail' AND ts >= ? THEN 1 ELSE 0 END) AS fail_7d
+       FROM events`).bind(d7, d7),
+    env.DB.prepare(`SELECT COUNT(*) AS n FROM events WHERE event = 'heartbeat' AND ts >= ?`).bind(d24),
+    env.DB.prepare(`SELECT ts, install_id, ver, event, target, result FROM events ORDER BY id DESC LIMIT 14`),
+    env.DB.prepare(`SELECT ts, install_id, ver, target, result FROM events WHERE event = 'update_fail' ORDER BY id DESC LIMIT 6`)
+  ]);
+  const inst = (batch[0].results || [])[0] || { total: 0, a24: 0, a7: 0 };
+  const versions = batch[1].results || [];
+  const up = (batch[2].results || [])[0] || { ok_all: 0, fail_all: 0, ok_7d: 0, fail_7d: 0 };
+  const hb = (batch[3].results || [])[0] || { n: 0 };
+  const recent = batch[4].results || [];
+  const failures = batch[5].results || [];
+  const num = (v) => Number(v || 0);
+
+  const gh = await getReleases(env, false);
+  const base = await getBaselines(env);
+  const dl = withDeltas(gh.releases, base);
+  const latest = gh.releases.find(r => !r.prerelease) || gh.releases[0] || null;
+  const latestDl = latest ? dl.releases.find(r => r.tag === latest.tag) : null;
+
+  return json({
+    generated_at: nowIso(),
+    installs: { active_24h: num(inst.a24), active_7d: num(inst.a7), total: num(inst.total) },
+    versions: versions.map(v => ({ version: v.version || '(unknown)', installs: num(v.installs) })),
+    update: {
+      ok_7d: num(up.ok_7d), fail_7d: num(up.fail_7d),
+      ok_all: num(up.ok_all), fail_all: num(up.fail_all),
+      success_rate_7d: pct(num(up.ok_7d), num(up.fail_7d)),
+      success_rate_all: pct(num(up.ok_all), num(up.fail_all)),
+      recent_failures: failures.map(f => ({ ts: f.ts, install_id: f.install_id, ver: f.ver, target: f.target, result: f.result }))
+    },
+    heartbeats_24h: num(hb.n),
+    latest: latest ? {
+      tag: latest.tag, version: latest.version, name: latest.name, published_at: latest.published_at,
+      html_url: latest.html_url, total: latestDl.total, today: latestDl.today, week: latestDl.week,
+      assets: latestDl.assets
+    } : null,
+    downloads: { totals: dl.totals, baselines: base.info, fetched_at: gh.fetched_at, stale: gh.stale, error: gh.error || '' },
+    recent_events: recent.map(e => ({ ts: e.ts, install_id: e.install_id, ver: e.ver, event: e.event, target: e.target, result: e.result }))
+  });
+}
+
+async function apiDownloads(env) {
+  const gh = await getReleases(env, false);
+  const base = await getBaselines(env);
+  const dl = withDeltas(gh.releases, base);
+  return json({
+    generated_at: nowIso(),
+    releases: dl.releases,
+    totals: dl.totals,
+    baselines: base.info,
+    fetched_at: gh.fetched_at,
+    stale: gh.stale,
+    error: gh.error || ''
+  });
+}
+
+async function apiUpdates(env) {
+  const d7 = new Date(Date.now() - 7 * 86400000).toISOString();
+  const batch = await env.DB.batch([
+    env.DB.prepare(`SELECT version, COUNT(*) AS installs FROM installs GROUP BY version`),
+    env.DB.prepare(
+      `SELECT target, ver,
+              SUM(CASE WHEN event = 'update_ok' THEN 1 ELSE 0 END) AS ok,
+              SUM(CASE WHEN event = 'update_fail' THEN 1 ELSE 0 END) AS fail,
+              MAX(CASE WHEN event = 'update_ok' THEN ts END) AS last_ok,
+              MAX(CASE WHEN event = 'update_fail' THEN ts END) AS last_fail
+       FROM events WHERE event IN ('update_ok', 'update_fail')
+       GROUP BY target, ver`),
+    env.DB.prepare(
+      `SELECT ts, install_id, ver, target, result FROM events WHERE event = 'update_fail' ORDER BY id DESC LIMIT 40`),
+    env.DB.prepare(
+      `SELECT SUM(CASE WHEN event = 'update_ok' THEN 1 ELSE 0 END) AS ok_all,
+              SUM(CASE WHEN event = 'update_fail' THEN 1 ELSE 0 END) AS fail_all,
+              SUM(CASE WHEN event = 'update_ok' AND ts >= ? THEN 1 ELSE 0 END) AS ok_7d,
+              SUM(CASE WHEN event = 'update_fail' AND ts >= ? THEN 1 ELSE 0 END) AS fail_7d
+       FROM events`).bind(d7, d7)
+  ]);
+  const num = (v) => Number(v || 0);
+  const installsBy = {};
+  for (const r of (batch[0].results || [])) installsBy[r.version || '(unknown)'] = num(r.installs);
+  const map = {};
+  for (const r of (batch[1].results || [])) {
+    const key = (r.target || r.ver || '(unknown)');
+    if (!map[key]) map[key] = { version: key, ok: 0, fail: 0, last_ok: '', last_fail: '', installs: 0 };
+    map[key].ok += num(r.ok);
+    map[key].fail += num(r.fail);
+    if (r.last_ok && (!map[key].last_ok || r.last_ok > map[key].last_ok)) map[key].last_ok = r.last_ok;
+    if (r.last_fail && (!map[key].last_fail || r.last_fail > map[key].last_fail)) map[key].last_fail = r.last_fail;
+  }
+  for (const v of Object.keys(installsBy)) {
+    if (!map[v]) map[v] = { version: v, ok: 0, fail: 0, last_ok: '', last_fail: '', installs: 0 };
+  }
+  const versions = Object.values(map).map(v => {
+    v.installs = installsBy[v.version] || 0;
+    v.success_rate = pct(v.ok, v.fail);
+    return v;
+  }).sort((a, b) => String(b.version).localeCompare(String(a.version), undefined, { numeric: true }));
+  const tot = (batch[3].results || [])[0] || {};
+  return json({
+    generated_at: nowIso(),
+    totals: {
+      ok_all: num(tot.ok_all), fail_all: num(tot.fail_all), ok_7d: num(tot.ok_7d), fail_7d: num(tot.fail_7d),
+      success_rate_7d: pct(num(tot.ok_7d), num(tot.fail_7d)), success_rate_all: pct(num(tot.ok_all), num(tot.fail_all))
+    },
+    versions,
+    failures: (batch[2].results || []).map(f => ({ ts: f.ts, install_id: f.install_id, ver: f.ver, target: f.target, result: f.result }))
+  });
+}
+
+async function apiInstalls(env, url) {
+  let limit = parseInt(url.searchParams.get('limit') || '300', 10);
+  if (!Number.isFinite(limit)) limit = 300;
+  limit = Math.max(1, Math.min(1000, limit));
+  const batch = await env.DB.batch([
+    env.DB.prepare(`SELECT COUNT(*) AS n FROM installs`),
+    env.DB.prepare(
+      `SELECT id, version, os, first_seen, last_seen, last_event, last_result
+       FROM installs ORDER BY last_seen DESC LIMIT ?`).bind(limit)
+  ]);
+  const total = Number(((batch[0].results || [])[0] || {}).n || 0);
+  const rows = (batch[1].results || []).map(r => ({
+    id: r.id, version: r.version || '', os: r.os || '', first_seen: r.first_seen, last_seen: r.last_seen,
+    last_event: r.last_event || '', last_result: r.last_result || ''
+  }));
+  return json({ generated_at: nowIso(), total, limit, installs: rows });
+}
+
+// ---- scheduled maintenance -------------------------------------------------
+
+async function handleScheduled(env) {
+  const gh = await getReleases(env, true);
+  try {
+    // keep events bounded: drop rows older than 180 days, then cap to the newest 50000
+    await env.DB.prepare(`DELETE FROM events WHERE ts < ?`).bind(new Date(Date.now() - 180 * 86400000).toISOString()).run();
+    await env.DB.prepare(`DELETE FROM events WHERE id NOT IN (SELECT id FROM events ORDER BY id DESC LIMIT 50000)`).run();
+  } catch { }
+  return gh;
+}
+
+// ---- router ----------------------------------------------------------------
+
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    const path = url.pathname.replace(/\/+$/, '') || '/';
+
+    if (path === '/ping') return handlePing(request, env);
+
+    if (path === '/admin') {
+      if (request.method !== 'GET' && request.method !== 'HEAD') return notFound();
+      const token = url.searchParams.get('token') || '';
+      if (!(await tokenMatches(token, env.ADMIN_TOKEN))) return notFound();
+      return new Response(request.method === 'HEAD' ? null : ADMIN_HTML, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+          'X-Frame-Options': 'DENY',
+          'Referrer-Policy': 'no-referrer'
+        }
+      });
+    }
+
+    if (path.startsWith('/api/')) {
+      if (request.method !== 'GET') return notFound();
+      const auth = request.headers.get('Authorization') || '';
+      const bearer = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
+      const given = bearer || request.headers.get('X-Admin-Token') || '';
+      if (!(await tokenMatches(given, env.ADMIN_TOKEN))) return notFound();
+      try {
+        if (path === '/api/overview') return await apiOverview(env);
+        if (path === '/api/downloads') return await apiDownloads(env);
+        if (path === '/api/updates') return await apiUpdates(env);
+        if (path === '/api/installs') return await apiInstalls(env, url);
+      } catch (e) {
+        return json({ error: 'backend error', detail: String(e && e.message || e) }, 500);
+      }
+      return notFound();
+    }
+
+    return notFound();
+  },
+
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(handleScheduled(env));
+  }
+};
