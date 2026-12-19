@@ -243,6 +243,8 @@ Use the dashboard:
   - COPY IP copies the current egress IP
   - DIAGNOSE copies a bug-report bundle to the clipboard: version, task
     states, WARP state, egress IP and the last log lines
+  - FEEDBACK opens the results and feedback thread on GitHub
+    (github.com/Brotherhood17/WarpAutoReset/discussions/1)
   - Footer shows the installed version, update state and a CHECK button
 
 Automatic updates:

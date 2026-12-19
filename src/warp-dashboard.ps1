@@ -374,6 +374,7 @@ $xaml = @'
         <TextBlock x:Name="FooterBrand" Text="LABISTA  &#x00B7;  WARP AUTO-ROTATE" Foreground="#42586E" FontSize="10" VerticalAlignment="Center"/>
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
           <TextBlock x:Name="UpdateText" Text="" Foreground="#5F7891" FontSize="10" VerticalAlignment="Center" Margin="0,0,8,0"/>
+          <Button x:Name="FeedbackBtn" Style="{StaticResource GhostButton}" Content="FEEDBACK" Padding="8,3" Margin="0,0,8,0" ToolTip="Open the results and feedback thread on GitHub" VerticalAlignment="Center"/>
           <Button x:Name="DiagBtn" Style="{StaticResource GhostButton}" Content="DIAGNOSE" Padding="8,3" Margin="0,0,8,0" ToolTip="Copy diagnostics to clipboard (version, tasks, logs)" VerticalAlignment="Center"/>
           <Button x:Name="CheckBtn" Style="{StaticResource GhostButton}" Content="CHECK" Padding="8,3" Margin="0,0,12,0" ToolTip="Check for updates" VerticalAlignment="Center"/>
           <TextBlock x:Name="FooterUpdated" Text="starting..." Foreground="#42586E" FontSize="10" VerticalAlignment="Center"/>
@@ -863,6 +864,9 @@ function Invoke-Tick {
             $script:copyResetAt = (Get-Date).AddMilliseconds(1300)
         } catch { }
     }
+})
+(Ui 'FeedbackBtn').Add_Click({
+    try { Start-Process 'https://github.com/Brotherhood17/WarpAutoReset/discussions/1' } catch { }
 })
 (Ui 'DiagBtn').Add_Click({
     try {
