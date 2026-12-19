@@ -14,6 +14,10 @@ A fresh Cloudflare WARP exit IP whenever OpenCode hits its free usage limit - or
 - **Self-healing** - any failure (bad signature, hash mismatch, extra/missing file, swap or health-check error) restores the backup automatically, logs to `update.log` and blocks the failed version locally.
 - **Private admin panel** (optional) - the Cloudflare Worker in `admin/worker` collects anonymous telemetry and serves a token-gated dashboard: active installs, versions in the wild, GitHub release download counts with today / 7-day deltas, update health per version, install table.
 
+## Results and feedback
+
+Tried it? Post your setup and result in [Discussions #1](https://github.com/Brotherhood17/WarpAutoReset/discussions/1) - it doubles as the public feedback and bug thread.
+
 ## Requirements
 
 - Windows 10/11
