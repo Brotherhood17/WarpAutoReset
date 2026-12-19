@@ -15,3 +15,5 @@ admin/worker/node_modules/
 !docs/*.png
 gh-in.txt
 dash-apply-err.txt
+admin-token.txt
+cf-oauth-url.txt

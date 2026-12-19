@@ -160,6 +160,7 @@ async function getReleases(env, force = false) {
   }
   const repo = env.GITHUB_REPO || 'Brotherhood17/WarpAutoReset';
   let fresh = null;
+  let fetchErr = '';
   try {
     const headers = {
       'Accept': 'application/vnd.github+json',
@@ -170,8 +171,13 @@ async function getReleases(env, force = false) {
     const res = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=100`, { headers });
     if (res.ok) {
       fresh = normReleases(await res.json());
+    } else {
+      fetchErr = 'github http ' + res.status + (res.status === 403 ? ' (rate limited - set GITHUB_TOKEN)' : '');
     }
-  } catch { fresh = null; }
+  } catch (e) {
+    fresh = null;
+    fetchErr = 'github fetch error: ' + String((e && e.message) || e).slice(0, 120);
+  }
 
   if (fresh) {
     const at = nowIso();
@@ -185,7 +191,7 @@ async function getReleases(env, force = false) {
     return { releases: fresh, fetched_at: at, stale: false, cache_age_ms: 0 };
   }
   if (cached) return { releases: cached.body, fetched_at: cached.fetchedAt, stale: true, cache_age_ms: age };
-  return { releases: [], fetched_at: '', stale: true, cache_age_ms: 0, error: 'github fetch failed' };
+  return { releases: [], fetched_at: '', stale: true, cache_age_ms: 0, error: fetchErr || 'github fetch failed' };
 }
 
 async function getBaselines(env) {

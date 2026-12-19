@@ -200,7 +200,6 @@ function Get-WarpInstallId {
 function Invoke-WarpTelemetryFlush {
     param([string]$StateDir = '', [string]$Url = '')
     try {
-        if (-not $BaseDir) { $BaseDir = $script:WarpLibDir }
         $StateDir = Get-WarpLocalDir $StateDir
         if (-not $Url) { $Url = $script:WarpTelemetryUrl }
         if (-not $Url -or $Url -match '\{\{') { return 0 }

@@ -33,7 +33,7 @@ function Read-Trim([string]$Path, [string]$Fallback = '') {
 
 $version    = if ($Version) { $Version } else { Read-Trim (Join-Path $root 'VERSION') '2.0.0' }
 $repo       = if ($Repo) { $Repo } else { Read-Trim (Join-Path $root 'repo.txt') '' }
-$telem      = if ($Telemetry) { $Telemetry } else { Read-Trim (Join-Path $root 'telemetry.txt') '' }
+$telem      = if ($PSBoundParameters.ContainsKey('Telemetry')) { $Telemetry } else { Read-Trim (Join-Path $root 'telemetry.txt') '' }
 $pubXml     = Read-Trim (Join-Path $keyDir 'warp-public.xml')
 $privXml    = Read-Trim (Join-Path $keyDir 'warp-private.xml')
 $taskSpec   = '2'

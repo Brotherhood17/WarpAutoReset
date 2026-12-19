@@ -11,8 +11,9 @@ GITHUB_REPO = "Brotherhood17/WarpAutoReset"
 [[rules]]
 type = "Text"
 globs = ["**/*.html"]
+fallthrough = true
 
 [[d1_databases]]
 binding = "DB"
 database_name = "warp-autoreset-admin"
-database_id = "PLACEHOLDER"
+database_id = "c60331dd-245d-49db-ac77-bd1aaa6e6912"

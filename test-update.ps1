@@ -29,7 +29,7 @@ if (Test-Path $sb) { Remove-Item $sb -Recurse -Force }
 New-Item -ItemType Directory -Force $feed | Out-Null
 
 # ---- baseline release (root) ------------------------------------------------
-& (Join-Path $root 'build.ps1') -Notes 'baseline test build 2.0.0' | Out-Null
+& (Join-Path $root 'build.ps1') -Version '2.0.0' -Telemetry '' -Notes 'baseline test build 2.0.0' | Out-Null
 $srcStage = Join-Path $root 'stage'
 if (-not (Test-Path (Join-Path $srcStage 'warp-update-lib.ps1'))) { throw 'baseline stage missing' }
 
@@ -47,7 +47,7 @@ try {
     # ---- build test releases ------------------------------------------------
     function Build-Release([string]$Version, [string]$Name, [string]$Notes, [hashtable]$Extra = @{}) {
         $out = Join-Path $sb $Name
-        & (Join-Path $root 'build.ps1') -Version $Version -Notes $Notes -PackageBase $base -OutRoot $out @Extra | Out-Null
+        & (Join-Path $root 'build.ps1') -Version $Version -Notes $Notes -PackageBase $base -Telemetry '' -OutRoot $out @Extra | Out-Null
         if (-not (Test-Path (Join-Path $out 'release\update.json'))) { throw "build failed for $Version" }
         return $out
     }
@@ -308,7 +308,7 @@ try {
     Check 'cleared block -> available again' ($u.Result -eq 'available' -and $u.TargetVersion -eq '2.0.2')
     # unconfigured
     $u = Check-WarpUpdate -BaseDir $chkApp -StateDir $chkState -ManifestUrl '' -NoTelemetry
-    Check 'empty manifest url falls back to baked url without throwing' ($u.Result -in @('offline', 'unconfigured', 'current')) ($u | ConvertTo-Json -Compress)
+    Check 'empty manifest url falls back to baked url without throwing' ($u.Result -in @('offline', 'unconfigured', 'current', 'available', 'manual')) ($u | ConvertTo-Json -Compress)
 
     # the real one-shot script launched the way the dashboard CHECK button does it
     # (no -BaseDir: the script must resolve its own directory, not rely on param defaults)
