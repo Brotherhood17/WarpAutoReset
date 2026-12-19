@@ -20,6 +20,7 @@ param(
     [int]$ManualDelaySeconds = 2,
     [string]$LogPath = (Join-Path $env:USERPROFILE '.local\share\opencode\log\opencode.log'),
     [string]$StateDir = (Join-Path $env:LOCALAPPDATA 'WarpAutoReset'),
+    [string]$MutexName = 'Local\WarpAutoReset',
     [switch]$DryRun
 )
 
@@ -45,7 +46,7 @@ function Write-Log {
 }
 
 # single instance
-$mutex = New-Object System.Threading.Mutex($false, 'Local\WarpAutoReset')
+$mutex = New-Object System.Threading.Mutex($false, $MutexName)
 $haveMutex = $false
 try { $haveMutex = $mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $haveMutex = $true }
 if (-not $haveMutex) {
@@ -119,13 +120,16 @@ function Get-Trace {
 function Get-EgressIp { (Get-Trace).ip }
 
 function Show-RotationToast {
-    param([string]$Before, [string]$After)
+    param([string]$Title = 'WARP rotated', [string]$Line1 = '', [string]$Line2 = '')
     try {
         [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
         [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
         $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
-        $safe = { param($s) ($s -replace '[<>&]', '') }
-        $xml.LoadXml("<toast><visual><binding template='ToastGeneric'><text>WARP rotated</text><text>$(& $safe $Before) -&gt; $(& $safe $After)</text></binding></visual></toast>")
+        $safe = { param($s) ([string]$s -replace '[<>&]', '') }
+        $body = "<text>$(& $safe $Title)</text>"
+        if ($Line1) { $body += "<text>$(& $safe $Line1)</text>" }
+        if ($Line2) { $body += "<text>$(& $safe $Line2)</text>" }
+        $xml.LoadXml("<toast><visual><binding template='ToastGeneric'>$body</binding></visual></toast>")
         $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
         $appId = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
         [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show($toast)
@@ -133,65 +137,93 @@ function Show-RotationToast {
 }
 
 function Invoke-Rotate {
-    param([switch]$AutoContinue)
+    param([switch]$AutoContinue, [int]$RetryDelaySeconds = 3)
 
     if ($DryRun) { Write-Log '[dry-run] would rotate WARP in place.' 'Yellow'; return }
 
-    $before = Get-EgressIp
-    $task = Get-ScheduledTask -TaskName $RotateTask -ErrorAction SilentlyContinue
-
-    if ($task) {
-        Write-Log "rotating WARP via task '$RotateTask'..." 'Cyan'
-        $started = Get-Date
-        $startedOk = $true
-        try { Start-ScheduledTask -TaskName $RotateTask -ErrorAction Stop }
-        catch {
-            $startedOk = $false
-            Write-Log ("could not start task: {0}" -f $_.Exception.Message) 'Red'
-        }
-
-        if ($startedOk) {
-            # Completion is tracked by state transition alone: wait for the
-            # task to enter Running, then wait for it to leave Running.
-            # (Get-ScheduledTaskInfo.LastRunTime proved unreliable on some
-            # builds - it returned future timestamps - so it is not used here.)
-            $deadline = $started.AddSeconds(120)
-            $grace    = $started.AddSeconds(15)
-            $t = $null
-            $ran = $false
-            while ((Get-Date) -lt $deadline) {
-                Start-Sleep -Milliseconds 700
-                $t = Get-ScheduledTask -TaskName $RotateTask -ErrorAction SilentlyContinue
-                if (-not $t) { break }
-                if ($t.State -eq 'Running') { $ran = $true }
-                elseif ($ran) { break }              # started, then finished
-                elseif ((Get-Date) -gt $grace) { break }   # never started
-            }
-            $state  = if ($t) { $t.State } else { 'missing' }
-            $result = ''
-            if ($ran) {
-                $info = Get-ScheduledTaskInfo -TaskName $RotateTask -ErrorAction SilentlyContinue
-                if ($info) { $result = $info.LastTaskResult }
-                Write-Log ("rotate task finished ({0}, exit {1})." -f $state, $result) 'Cyan'
-            } else {
-                Write-Log ("rotate task did not start within 15s ({0})." -f $state) 'Red'
-            }
-        }
-    } else {
-        Write-Log "task '$RotateTask' not found; rotating with one UAC prompt..." 'Yellow'
+    # how many SAME EDGE rolls to try before giving up (settings.json: max_rotate_attempts)
+    $maxAttempts = 4
+    if (Get-Command 'Get-WarpContinueSettings' -ErrorAction SilentlyContinue) {
         try {
-            Start-Process powershell.exe -Verb RunAs -Wait `
-                -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$RotateScript`""
-        } catch {
-            Write-Log ("elevated rotation failed: {0}" -f $_.Exception.Message) 'Red'
+            $cfg = Get-WarpContinueSettings -Path $SettingsFile
+            if ($cfg -and $cfg.max_rotate_attempts) { $maxAttempts = [int]$cfg.max_rotate_attempts }
+        } catch { }
+    }
+    if ($maxAttempts -lt 1) { $maxAttempts = 1 }
+    if ($maxAttempts -gt 8) { $maxAttempts = 8 }
+
+    $before  = Get-EgressIp
+    $after   = $before
+    $changed = 'same edge'
+    $attempt = 0
+    $task    = Get-ScheduledTask -TaskName $RotateTask -ErrorAction SilentlyContinue
+
+    while ($attempt -lt $maxAttempts) {
+        $attempt++
+        if ($attempt -gt 1) {
+            Write-Log ("same edge -> re-rolling WARP (attempt {0}/{1})..." -f $attempt, $maxAttempts) 'Yellow'
+            if ($RetryDelaySeconds -gt 0) { Start-Sleep -Seconds $RetryDelaySeconds }
         }
+
+        if ($task) {
+            Write-Log "rotating WARP via task '$RotateTask'..." 'Cyan'
+            $started = Get-Date
+            $startedOk = $true
+            try { Start-ScheduledTask -TaskName $RotateTask -ErrorAction Stop }
+            catch {
+                $startedOk = $false
+                Write-Log ("could not start task: {0}" -f $_.Exception.Message) 'Red'
+            }
+
+            if ($startedOk) {
+                # Completion is tracked by state transition alone: wait for the
+                # task to enter Running, then wait for it to leave Running.
+                # (Get-ScheduledTaskInfo.LastRunTime proved unreliable on some
+                # builds - it returned future timestamps - so it is not used here.)
+                $deadline = $started.AddSeconds(120)
+                $grace    = $started.AddSeconds(15)
+                $t = $null
+                $ran = $false
+                while ((Get-Date) -lt $deadline) {
+                    Start-Sleep -Milliseconds 700
+                    $t = Get-ScheduledTask -TaskName $RotateTask -ErrorAction SilentlyContinue
+                    if (-not $t) { break }
+                    if ($t.State -eq 'Running') { $ran = $true }
+                    elseif ($ran) { break }              # started, then finished
+                    elseif ((Get-Date) -gt $grace) { break }   # never started
+                }
+                $state  = if ($t) { $t.State } else { 'missing' }
+                $result = ''
+                if ($ran) {
+                    $info = Get-ScheduledTaskInfo -TaskName $RotateTask -ErrorAction SilentlyContinue
+                    if ($info) { $result = $info.LastTaskResult }
+                    Write-Log ("rotate task finished ({0}, exit {1})." -f $state, $result) 'Cyan'
+                } else {
+                    Write-Log ("rotate task did not start within 15s ({0})." -f $state) 'Red'
+                }
+            }
+        } else {
+            Write-Log "task '$RotateTask' not found; rotating with one UAC prompt..." 'Yellow'
+            try {
+                Start-Process powershell.exe -Verb RunAs -Wait `
+                    -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$RotateScript`""
+            } catch {
+                Write-Log ("elevated rotation failed: {0}" -f $_.Exception.Message) 'Red'
+            }
+        }
+
+        $after = Get-EgressIp
+        $changed = if ($after -eq 'unknown') { 'unknown' } elseif ($after -ne $before) { 'ROTATED' } else { 'same edge' }
+        Write-Log ("egress {0} -> {1}  [{2}]  attempt {3}/{4}" -f $before, $after, $changed, $attempt, $maxAttempts) $(if ($changed -eq 'ROTATED') { 'Green' } else { 'Yellow' })
+        if ($changed -eq 'ROTATED') { break }
     }
 
-    $after = Get-EgressIp
-    $changed = if ($after -eq 'unknown') { 'unknown' } elseif ($before -ne $after) { 'ROTATED' } else { 'same edge' }
-    Write-Log ("egress {0} -> {1}  [{2}]" -f $before, $after, $changed) 'Green'
+    # One stable marker line for the dashboard (warp-dashboard.ps1 parses this).
+    Write-Log ("rotation result: {0} after {1} attempt(s) [{2} -> {3}]" -f $changed, $attempt, $before, $after) $(if ($changed -eq 'ROTATED') { 'Green' } else { 'Red' })
+
     if ($changed -eq 'ROTATED') {
-        Show-RotationToast -Before $before -After $after
+        $extra = if ($attempt -gt 1) { "new IP on attempt $attempt of $maxAttempts" } else { '' }
+        Show-RotationToast -Title 'WARP rotated' -Line1 ("{0} -> {1}" -f $before, $after) -Line2 $extra
         if ($AutoContinue -and (Get-Command 'Send-WarpContinuePrompt' -ErrorAction SilentlyContinue)) {
             try {
                 $cont = Send-WarpContinuePrompt -SettingsPath $SettingsFile
@@ -204,6 +236,12 @@ function Invoke-Rotate {
                 Write-Log ("auto-continue error: {0}" -f $_.Exception.Message) 'Yellow'
             }
         }
+    } elseif ($changed -eq 'unknown') {
+        Write-Log 'rotation failed: egress IP could not be read after WARP reconnect.' 'Red'
+        Show-RotationToast -Title 'WARP rotation failed' -Line1 ("egress IP unreachable after $attempt attempt(s)") -Line2 'Open the dashboard and check WARP status'
+    } else {
+        Write-Log ("still same edge after {0} attempt(s); WARP free pool kept returning {1}." -f $attempt, $before) 'Red'
+        Show-RotationToast -Title 'Still same edge' -Line1 ("WARP returned {0} {1} time(s) in a row" -f $before, $attempt) -Line2 'Try again later or toggle WARP manually'
     }
 }
 

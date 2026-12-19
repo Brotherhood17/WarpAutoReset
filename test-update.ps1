@@ -55,7 +55,7 @@ try {
     $rel202 = Build-Release '2.0.2' 'rel-2.0.2' 'test update 2.0.2 - another bump'
     $relOld = Build-Release '1.9.9' 'rel-1.9.9' 'old version downgrade attempt'
 
-    $stream = [IO.File]::OpenRead((Join-Path $srcStage 'warp.ico')); $stream.Close()
+    $stream = [IO.File]::OpenRead((Join-Path $root 'src\warp.ico')); $stream.Close()
     . (Join-Path $srcStage 'warp-update-lib.ps1')
     $pubXml  = ([IO.File]::ReadAllText((Join-Path $root 'keys\warp-public.xml'))).Trim()
     $privXml = ([IO.File]::ReadAllText((Join-Path $root 'keys\warp-private.xml'))).Trim()
@@ -353,6 +353,42 @@ try {
     }
     Check 'posts carry exactly id/ver/os/event/target/result/ts' $okShape ($posts -join ' | ')
     Check 'events preserved in order (heartbeat, update_ok, heartbeat)' (($evs -join ',') -eq 'heartbeat,update_ok,heartbeat') ($evs -join ',')
+
+    # =========================================================================
+    Write-Output '== 15. locked warp.ico (open dashboard) does not block the update'
+    $s = New-Sandbox 't-lockico'
+    $appDir = Join-Path $s 'app'
+    Copy-Item (Join-Path $root 'src\warp.ico') (Join-Path $appDir 'warp.ico') -Force
+    # craft a package that ships warp.ico (legacy style) and swap while it is locked
+    $lockStage = Join-Path $sb 'lock-stage'
+    New-Item -ItemType Directory -Force $lockStage | Out-Null
+    Copy-Item (Join-Path $rel202 'stage\*') $lockStage -Force
+    Copy-Item (Join-Path $root 'src\warp.ico') (Join-Path $lockStage 'warp.ico') -Force
+    $lockZip = Join-Path $sb 'lock.zip'
+    Compress-Archive -Path (Join-Path $lockStage '*') -DestinationPath $lockZip -Force
+    $mLock = ConvertTo-ManifestOrdered ([IO.File]::ReadAllText((Join-Path $rel202 'release\update.json')) | ConvertFrom-Json)
+    $icoEntry = [pscustomobject]@{ path = 'warp.ico'; sha256 = (Sha (Join-Path $root 'src\warp.ico')); size = [int64](Get-Item (Join-Path $root 'src\warp.ico')).Length }
+    $mLock.files = @($mLock.files) + @($icoEntry)
+    $mLock.sha256 = Sha $lockZip
+    $mLock.size = [int64](Get-Item $lockZip).Length
+    $mLock.package_url = "$base/lock.zip"
+    $signedLock = Sign-Manifest $mLock $privXml
+    Set-FeedFiles (Join-Path $rel202 'release\update.json') $lockZip
+    Save-Manifest $signedLock (Join-Path $feed 'update.json')
+    $icoLock = [IO.File]::Open((Join-Path $appDir 'warp.ico'), 'Open', 'ReadWrite', 'None')
+    try { $r = Invoke-Apply $s } finally { $icoLock.Dispose() }
+    Check 'locked warp.ico: update exits 0' ($r.Code -eq 0) "code=$($r.Code) $($r.Output)"
+    Check 'locked warp.ico: VERSION is 2.0.2' ((Get-Ver $r.App) -eq '2.0.2') (Get-Ver $r.App)
+    $log = Get-Content (Join-Path $r.App 'update.log') -Raw
+    Check 'locked warp.ico: logged as skipped cosmetic file' ($log -match 'skipped cosmetic file warp\.ico')
+    Check 'locked warp.ico: state ok' ((Get-State $r.State).LastResult -eq 'ok')
+
+    Write-Output '== 16. update package no longer ships warp.ico'
+    $zipEntries = @()
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zr = [IO.Compression.ZipFile]::OpenRead((Join-Path $rel202 'release\WarpAutoReset-2.0.2.zip'))
+    try { $zipEntries = @($zr.Entries | ForEach-Object { $_.FullName }) } finally { $zr.Dispose() }
+    Check 'update zip excludes warp.ico' (($zipEntries -notcontains 'warp.ico') -and ($zipEntries -contains 'VERSION') -and ($zipEntries -contains 'warp-autoreset.ps1')) ($zipEntries -join ',')
 
 } finally {
     if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }

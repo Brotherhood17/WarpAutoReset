@@ -24,6 +24,8 @@ Use the dashboard:
     SAME EDGE or FAILED
   - ROTATE NOW (or F5) pulls a fresh exit IP in about 30 seconds
   - COPY IP copies the current egress IP
+  - DIAGNOSE copies a bug-report bundle to the clipboard: version, task
+    states, WARP state, egress IP and the last log lines
   - Footer shows the installed version, update state and a CHECK button
 
 Automatic updates:
@@ -45,9 +47,15 @@ Automatic rotation:
   - Auto-continue: after a successful rotation the watcher brings the
     OpenCode terminal forward and types your prompt (default "continue")
     plus Enter, so the model picks up without a keystroke.
+  - Same edge: if WARP hands back the same IP, the watcher re-rolls
+    automatically up to max_rotate_attempts times (default 4, allowed 1-8).
+    A fresh IP ends the loop, toasts, and triggers auto-continue. If every
+    roll is same edge, or the egress IP cannot be read, a toast says so
+    instead of failing silently.
   - Settings live in %LOCALAPPDATA%\WarpAutoReset\settings.json:
     auto_continue (true/false), continue_prompt (text), window_title
-    (.NET regex matched against visible window titles), settle_ms.
+    (.NET regex matched against visible window titles), settle_ms,
+    max_rotate_attempts (1-8, default 4).
   - Manual: type /rotate inside OpenCode (or Ctrl+P, pick "rotate").
   - A Windows notification pops when the IP actually changes.
 
@@ -90,9 +98,11 @@ Layout / safety:
 Notes:
   - Rotation changes your exit IP only. If OpenCode's free limit is tied
     to your account rather than your IP, a rotate will not reset it.
-  - Cloudflare reassigns from a small pool, so SAME EDGE happens; click
-    ROTATE NOW again for another roll. Auto-continue fires only on a
-    real IP change.
+  - Cloudflare reassigns from a small pool, so SAME EDGE happens; the
+    watcher now re-rolls on its own up to max_rotate_attempts times before
+    giving up. Auto-continue fires only on a real IP change.
+  - A silent update never replaces warp.ico and retries every file copy,
+    so an open dashboard cannot make an update fail.
   - Auto-continue matches the OpenCode window title; if your terminal
     names it differently, adjust window_title in settings.json. The
     watcher skips typing while you are actively using the keyboard

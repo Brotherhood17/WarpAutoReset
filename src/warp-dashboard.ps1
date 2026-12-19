@@ -27,6 +27,9 @@ $watcherLog    = Join-Path $env:LOCALAPPDATA 'WarpAutoReset\watcher.log'
 $versionFile   = Join-Path $here 'VERSION'
 $stateFile     = Join-Path $env:LOCALAPPDATA 'WarpAutoReset\update-state.json'
 $checkScript   = Join-Path $here 'warp-update-check.ps1'
+$rotateDetail  = Join-Path $here 'rotate-detail.log'
+$updateLogFile = Join-Path $here 'update.log'
+$settingsFile  = Join-Path $env:LOCALAPPDATA 'WarpAutoReset\settings.json'
 
 if (-not (Test-Path $statusScript)) {
     [void][System.Windows.MessageBox]::Show("WARP Auto-Rotate runtime not found in:`n$here", 'LABISTA')
@@ -371,6 +374,7 @@ $xaml = @'
         <TextBlock x:Name="FooterBrand" Text="LABISTA  &#x00B7;  WARP AUTO-ROTATE" Foreground="#42586E" FontSize="10" VerticalAlignment="Center"/>
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
           <TextBlock x:Name="UpdateText" Text="" Foreground="#5F7891" FontSize="10" VerticalAlignment="Center" Margin="0,0,8,0"/>
+          <Button x:Name="DiagBtn" Style="{StaticResource GhostButton}" Content="DIAGNOSE" Padding="8,3" Margin="0,0,8,0" ToolTip="Copy diagnostics to clipboard (version, tasks, logs)" VerticalAlignment="Center"/>
           <Button x:Name="CheckBtn" Style="{StaticResource GhostButton}" Content="CHECK" Padding="8,3" Margin="0,0,12,0" ToolTip="Check for updates" VerticalAlignment="Center"/>
           <TextBlock x:Name="FooterUpdated" Text="starting..." Foreground="#42586E" FontSize="10" VerticalAlignment="Center"/>
         </StackPanel>
@@ -382,7 +386,18 @@ $xaml = @'
 
 $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader ([xml]$xaml)))
 if (Test-Path $iconPath) {
-    try { $win.Icon = [Windows.Media.Imaging.BitmapFrame]::Create([Uri]$iconPath) } catch { }
+    # OnLoad reads the icon into memory and closes the file: the dashboard must
+    # never hold warp.ico open, or a silent update could not replace it.
+    try {
+        $icoStream = [System.IO.File]::OpenRead($iconPath)
+        try {
+            $icoFrame = [System.Windows.Media.Imaging.BitmapFrame]::Create($icoStream,
+                [System.Windows.Media.Imaging.BitmapCreateOptions]::None,
+                [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad)
+            $icoFrame.Freeze()
+            $win.Icon = $icoFrame
+        } finally { $icoStream.Dispose() }
+    } catch { }
 }
 
 function Ui([string]$name) { return $win.FindName($name) }
@@ -439,6 +454,66 @@ function Get-WatcherLogLines {
     try { return @([IO.File]::ReadAllLines($watcherLog)) } catch { return @() }
 }
 
+function Add-TailLines {
+    param($List, [string]$Path, [int]$Count)
+    if (-not (Test-Path -LiteralPath $Path)) { [void]$List.Add('(missing)'); return }
+    try {
+        $lines = @([IO.File]::ReadAllLines($Path))
+        $skip = [Math]::Max(0, $lines.Count - $Count)
+        foreach ($l in @($lines | Select-Object -Skip $skip)) { [void]$List.Add([string]$l) }
+    } catch { [void]$List.Add('(unreadable)') }
+}
+
+function Get-DiagnosticsText {
+    $o = New-Object System.Collections.Generic.List[string]
+    [void]$o.Add('WARP AutoReset diagnostics')
+    [void]$o.Add(("generated : {0}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')))
+    [void]$o.Add(("version   : {0}" -f $script:appVersion))
+    try {
+        $cv = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction Stop
+        [void]$o.Add(("windows   : {0} (build {1})" -f [string]$cv.ProductName, [string]$cv.CurrentBuild))
+    } catch {
+        [void]$o.Add(("windows   : {0}" -f [Environment]::OSVersion.VersionString))
+    }
+    $s = $script:lastSnap
+    if ($s) {
+        $w = if ($null -ne $s.WatcherPid) { "running pid $($s.WatcherPid) up $($s.WatcherUp)" } else { 'not running' }
+        [void]$o.Add(("watcher   : {0}" -f $w))
+        [void]$o.Add(("egress    : {0}  route={1}  warp={2}" -f $s.Egress, $s.WarpRoute, $s.Warp))
+        [void]$o.Add(("tasks     : WarpRotate={0} WarpAutoReset={1}" -f $s.RotateTask, $s.WatcherTask))
+        [void]$o.Add(("rotations : total={0} today={1} week={2} last={3} {4}->{5}" -f $s.TotalRotates, $s.TodayRotates, $s.WeekRotates, $s.LastRotate, $s.LastFrom, $s.LastTo))
+    } else {
+        [void]$o.Add('watcher   : snapshot not ready')
+    }
+    try { [void]$o.Add(("update    : WarpUpdateApply={0}" -f (Get-ScheduledTask -TaskName 'WarpUpdateApply' -ErrorAction Stop).State)) }
+    catch { [void]$o.Add('update    : WarpUpdateApply=missing') }
+    [void]$o.Add('')
+    [void]$o.Add('--- update-state.json')
+    if (Test-Path -LiteralPath $stateFile) {
+        try { [void]$o.Add(([IO.File]::ReadAllText($stateFile)).Trim()) } catch { [void]$o.Add('(unreadable)') }
+    } else { [void]$o.Add('(missing)') }
+    [void]$o.Add('')
+    [void]$o.Add('--- watcher.log (last 15)')
+    $wl = @(Get-WatcherLogLines)
+    $skip = [Math]::Max(0, $wl.Count - 15)
+    foreach ($l in @($wl | Select-Object -Skip $skip)) { [void]$o.Add([string]$l) }
+    [void]$o.Add('')
+    [void]$o.Add('--- rotations.log (last 8)')
+    Add-TailLines $o $rotateLog 8
+    [void]$o.Add('')
+    [void]$o.Add('--- rotate-detail.log (last 12)')
+    Add-TailLines $o $rotateDetail 12
+    [void]$o.Add('')
+    [void]$o.Add('--- update.log (last 10)')
+    Add-TailLines $o $updateLogFile 10
+    [void]$o.Add('')
+    [void]$o.Add('--- settings.json')
+    if (Test-Path -LiteralPath $settingsFile) {
+        try { [void]$o.Add(([IO.File]::ReadAllText($settingsFile)).Trim()) } catch { [void]$o.Add('(unreadable)') }
+    } else { [void]$o.Add('(missing)') }
+    return ($o -join "`r`n")
+}
+
 # ---- state -----------------------------------------------------------------
 $script:lastSnap      = $null
 $script:ps            = $null
@@ -449,6 +524,7 @@ $script:rotateStart   = $null
 $script:rotateBaseline = 0
 $script:rotateLogStart = 0
 $script:copyResetAt   = $null
+$script:diagResetAt   = $null
 $script:statusCode    = [IO.File]::ReadAllText($statusScript)
 $script:checking      = $false
 $script:checkUntil    = $null
@@ -674,15 +750,27 @@ function Start-Rotate {
 }
 
 function Finish-Rotate {
-    param([string]$Kind, $Row)
+    param([string]$Kind, $Row, [int]$Tries = 1)
     $script:rotating = $false
     (Ui 'RotateBtn').IsEnabled = $true
     (Ui 'RotateLabel').Text = 'ROTATE NOW'
     $hint = Ui 'RotateHint'
     switch ($Kind) {
-        'new'     { $hint.Foreground = Br $script:C.Green; $hint.Text = "new IP: $($Row.From) -> $($Row.To)" }
-        'same'    { $hint.Foreground = Br $script:C.Amber; $hint.Text = "same edge ($($Row.To)) - click again for another roll" }
-        'failed'  { $hint.Foreground = Br $script:C.Red;   $hint.Text = 'WARP did not reconnect - check status' }
+        'new'     {
+            $hint.Foreground = Br $script:C.Green
+            if ($Row) {
+                $extra = if ($Tries -gt 1) { " (try $Tries)" } else { '' }
+                $hint.Text = "new IP: $($Row.From) -> $($Row.To)$extra"
+            } else { $hint.Text = 'new IP - limit reset' }
+        }
+        'same'    {
+            $hint.Foreground = Br $script:C.Amber
+            $hint.Text = "same edge after $Tries tries - WARP pool kept returning the same IP"
+        }
+        'failed'  {
+            $hint.Foreground = Br $script:C.Red
+            $hint.Text = if ($Tries -gt 1) { "rotation failed after $Tries tries - check status" } else { 'WARP did not reconnect - check status' }
+        }
         'refused' { $hint.Foreground = Br $script:C.Amber; $hint.Text = 'hourly cap reached - try again later' }
         'timeout' { $hint.Foreground = Br $script:C.Red;   $hint.Text = 'rotation timed out - check status' }
         default   { $hint.Foreground = Br $script:C.Muted; $hint.Text = 'fresh exit IP - takes about 30s' }
@@ -720,23 +808,29 @@ function Invoke-Tick {
 
     if ($script:rotating) {
         $elapsed = ($now - $script:rotateStart).TotalSeconds
-        if ($elapsed -ge 1.5) {
-            $rows = @(Read-Rotations)
-            if ($rows.Count -gt $script:rotateBaseline) {
-                $last = $rows[-1]
-                if ($last.To -eq 'not-connected') { Finish-Rotate 'failed' $last }
-                elseif ($last.From -ne $last.To) { Finish-Rotate 'new' $last }
-                else { Finish-Rotate 'same' $last }
+        if ($elapsed -ge 1.0) {
+            $w = @(Get-WatcherLogLines)
+            $newW = @($w | Select-Object -Skip $script:rotateLogStart)
+            $sig = ($newW -join "`n")
+            $res = [regex]::Match($sig, 'rotation result: (ROTATED|same edge|unknown) after (\d+) attempt')
+            if ($sig -match 'manual rotate refused') {
+                Finish-Rotate 'refused' $null 0
+            } elseif ($res.Success) {
+                $kind = $res.Groups[1].Value
+                $tries = [int]$res.Groups[2].Value
+                $rows = @(Read-Rotations)
+                $last = if ($rows.Count -gt $script:rotateBaseline) { $rows[-1] } else { $null }
+                if ($kind -eq 'ROTATED') { Finish-Rotate 'new' $last $tries }
+                elseif ($kind -eq 'same edge') { Finish-Rotate 'same' $last $tries }
+                else { Finish-Rotate 'failed' $last $tries }
+            } elseif ($elapsed -gt 480) {
+                Finish-Rotate 'timeout' $null 0
             } else {
-                $w = @(Get-WatcherLogLines)
-                $new = @($w | Select-Object -Skip $script:rotateLogStart)
-                $sig = ($new -join "`n")
-                if ($sig -match 'manual rotate refused') { Finish-Rotate 'refused' $null }
-                elseif ($elapsed -gt 150) { Finish-Rotate 'timeout' $null }
-                else {
-                    (Ui 'RotateHint').Foreground = Br $script:C.Cyan
-                    (Ui 'RotateHint').Text = "rotating WARP... {0:n0}s" -f $elapsed
-                }
+                $note = ''
+                $am = [regex]::Matches($sig, 'attempt (\d+)/(\d+)')
+                if ($am.Count -gt 0) { $note = " - try $($am[$am.Count - 1].Groups[1].Value)/$($am[$am.Count - 1].Groups[2].Value)" }
+                (Ui 'RotateHint').Foreground = Br $script:C.Cyan
+                (Ui 'RotateHint').Text = "rotating WARP... {0:n0}s{1}" -f $elapsed, $note
             }
         }
     }
@@ -744,6 +838,10 @@ function Invoke-Tick {
     if ($script:copyResetAt -and $now -ge $script:copyResetAt) {
         $script:copyResetAt = $null
         (Ui 'CopyBtn').Content = 'COPY IP'
+    }
+    if ($script:diagResetAt -and $now -ge $script:diagResetAt) {
+        $script:diagResetAt = $null
+        (Ui 'DiagBtn').Content = 'DIAGNOSE'
     }
 }
 
@@ -765,6 +863,15 @@ function Invoke-Tick {
             $script:copyResetAt = (Get-Date).AddMilliseconds(1300)
         } catch { }
     }
+})
+(Ui 'DiagBtn').Add_Click({
+    try {
+        [Windows.Clipboard]::SetText((Get-DiagnosticsText))
+        (Ui 'DiagBtn').Content = 'COPIED'
+    } catch {
+        (Ui 'DiagBtn').Content = 'FAILED'
+    }
+    $script:diagResetAt = (Get-Date).AddMilliseconds(1600)
 })
 (Ui 'CheckBtn').Add_Click({
     if ($script:checking) { return }

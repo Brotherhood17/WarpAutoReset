@@ -166,14 +166,39 @@ try {
                  'warp.ico', 'VERSION', 'task-spec')
     foreach ($n in $managed) {
         $src = Join-Path $BaseDir $n
-        if (Test-Path -LiteralPath $src -PathType Leaf) { Copy-Item -LiteralPath $src -Destination (Join-Path $rollback $n) -Force }
+        if (Test-Path -LiteralPath $src -PathType Leaf) {
+            try { Copy-Item -LiteralPath $src -Destination (Join-Path $rollback $n) -Force }
+            catch {
+                if ($n -ieq 'warp.ico') { Write-Ulog ("backup skipped for cosmetic file {0}: {1}" -f $n, $_.Exception.Message) }
+                else { throw ("backup failed for {0}: {1}" -f $n, $_.Exception.Message) }
+            }
+        }
     }
     $backedUp = $true
 
     # ---- swap ----------------------------------------------------------------
+    # warp.ico is cosmetic: a running dashboard may hold the old icon open.
+    # Retry every file briefly, and never let the icon abort the whole update.
     Stop-WatcherForUpdate
+    $cosmetic = @('warp.ico')
     foreach ($g in $got) {
-        [IO.File]::Copy($g.FullName, (Join-Path $BaseDir $g.Name), $true)
+        $dest = Join-Path $BaseDir $g.Name
+        $copied = $false
+        $lastErr = $null
+        for ($try = 1; $try -le 6 -and -not $copied; $try++) {
+            try { [IO.File]::Copy($g.FullName, $dest, $true); $copied = $true }
+            catch {
+                $lastErr = $_.Exception.Message
+                if ($try -lt 6) { Start-Sleep -Milliseconds (200 * $try) }
+            }
+        }
+        if (-not $copied) {
+            if ($cosmetic -contains $g.Name.ToLower()) {
+                Write-Ulog ("skipped cosmetic file {0}: {1}" -f $g.Name, $lastErr)
+            } else {
+                throw ("copy failed for {0}: {1}" -f $g.Name, $lastErr)
+            }
+        }
     }
     if ($SimulateFailure) { throw 'simulated failure after swap' }
 

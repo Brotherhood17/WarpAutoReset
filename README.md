@@ -7,9 +7,11 @@ A fresh Cloudflare WARP exit IP whenever OpenCode hits its free usage limit - or
 ## What it does
 
 - **Automatic rotation** - a background watcher tails the OpenCode log. When a free-usage limit is logged it fires the pre-registered elevated `WarpRotate` task, WARP reconnects and the next message leaves from a new exit IP. OpenCode stays open.
+- **Auto re-roll on same edge** - WARP's free pool often hands back the same (burned) IP. The watcher detects that, re-rolls automatically up to `max_rotate_attempts` times (default 4, max 8), and only stops when the egress IP actually changes.
 - **Auto-continue** - after a successful rotation the watcher brings the OpenCode terminal forward and types your prompt (default `continue`), so the model picks up where it left off without a keystroke.
 - **On demand** - press `ROTATE NOW` (or F5) on the dashboard, or type `/rotate` inside OpenCode. Rotations are capped at 6 per hour.
-- **Dashboard** - live egress IP, WARP route badge, watcher uptime, rotation totals, full history (`before -> after`, marked `NEW IP`, `SAME EDGE` or `FAILED`), a COPY IP button, and a footer with the installed version, update state and a CHECK button.
+- **Dashboard** - live egress IP, WARP route badge, watcher uptime, rotation totals, full history (`before -> after`, marked `NEW IP`, `SAME EDGE` or `FAILED`), a COPY IP button, a DIAGNOSE button that copies version/task/WARP/log state for bug reports, and a footer with the installed version, update state and a CHECK button.
+- **Honest toasts** - a Windows notification reports the outcome of every rotation: new IP, still same edge after N tries, or egress unreachable. No silent failures.
 - **Signed silent updates** - the watcher checks `releases/latest/download/update.json` at startup and roughly every 12 hours. A newer version is downloaded, verified, backed up, swapped and health-checked by the pre-registered elevated `WarpUpdateApply` task - no UAC prompt, no clicks.
 - **Self-healing** - any failure (bad signature, hash mismatch, extra/missing file, swap or health-check error) restores the backup automatically, logs to `update.log` and blocks the failed version locally.
 - **Private admin panel** (optional) - the Cloudflare Worker in `admin/worker` collects anonymous telemetry and serves a token-gated dashboard: active installs, versions in the wild, GitHub release download counts with today / 7-day deltas, update health per version, install table.
@@ -41,9 +43,10 @@ From then on everything - rotation and updates - runs without admin prompts. Re-
 - The elevated applier re-fetches the manifest itself (it never trusts a manifest handed to it by the unprivileged watcher), verifies the signature, downloads the zip, checks the zip hash/size, verifies every file hash, rejects extra or missing files, and requires `VERSION` to match the manifest.
 - Installed files live in `%ProgramData%\WarpAutoReset`, writable only by Administrators and SYSTEM. `WarpRotate` and `WarpUpdateApply` only ever run protected scripts from that folder.
 - After the swap the applier restarts the watcher, waits for it to come up (60 s health check) and otherwise rolls back to the backup in `rollback/`.
+- Every file copy is retried, and `warp.ico` is never part of the update payload (the installer writes it): a dashboard left open holding the old icon can no longer fail an update.
 - Versions only move forward: an equal or older manifest is ignored; a version below `min_version` triggers a manual-update state instead.
 
-Release assets: `update.json` (signed manifest) and `WarpAutoReset-<version>.zip` (runtime: scripts, icon, `VERSION`).
+Release assets: `update.json` (signed manifest) and `WarpAutoReset-<version>.zip` (runtime: scripts + `VERSION`; the icon ships in the installer).
 
 ## Anonymous stats
 
@@ -64,11 +67,12 @@ After a successful rotation the watcher finds the terminal window whose title ma
 {
   "auto_continue": true,
   "continue_prompt": "continue",
-  "window_title": "(?i)^(OC\\b|OpenCode\\b)"
+  "window_title": "(?i)^(OC\\b|OpenCode\\b)",
+  "max_rotate_attempts": 4
 }
 ```
 
-The file is `%LOCALAPPDATA%\WarpAutoReset\settings.json` and is created on first run. Set `auto_continue` to `false` to disable it, change the prompt, or point `window_title` at your terminal's title (PowerShell/.NET regex). Keep the OpenCode tab active in its terminal; a minimized window is restored. Integrated editor terminals do not expose a per-tab title, so a standalone terminal window works best.
+The file is `%LOCALAPPDATA%\WarpAutoReset\settings.json` and is created on first run. Set `auto_continue` to `false` to disable it, change the prompt, or point `window_title` at your terminal's title (PowerShell/.NET regex). `max_rotate_attempts` controls how many times a `SAME EDGE` result is retried automatically (1-8, default 4). Keep the OpenCode tab active in its terminal; a minimized window is restored. Integrated editor terminals do not expose a per-tab title, so a standalone terminal window works best.
 
 ## Dashboard preview
 
@@ -109,7 +113,7 @@ src/                  runtime scripts + installer source (ASCII-only .ps1 for PS
 build.ps1             stages runtime, zips it, signs update.json, assembles dist/
 publish.ps1           creates the GitHub release with gh
 gen-keys.ps1          generates keys/warp-private.xml + keys/warp-public.xml (offline)
-test-update.ps1       offline test matrix (64 checks) against a loopback file server
+test-update.ps1       offline test matrix (71 checks) against a loopback file server
 admin/worker/         Cloudflare Worker + D1 schema + admin HTML (Wrangler project)
 docs/                 README screenshots
 ```
@@ -139,6 +143,6 @@ GitHub download counts come from the public Releases API (15-minute cache); the 
 ## Notes
 
 - Rotation changes your exit IP only. If OpenCode's free limit is tied to your account rather than your IP, rotating will not reset it.
-- Cloudflare reassigns from a small pool, so `SAME EDGE` happens; press `ROTATE NOW` again for another roll. Auto-continue only fires on a real IP change.
+- Cloudflare reassigns from a small pool, so `SAME EDGE` happens; the watcher now re-rolls automatically up to `max_rotate_attempts` times before giving up and sending a toast. Auto-continue only fires on a real IP change.
 - Auto-continue needs the OpenCode window title to match `window_title` in `settings.json`. If your terminal names the tab differently, change the regex.
 - Per-user state (watcher log, update state, install id, telemetry queue) lives in `%LOCALAPPDATA%\WarpAutoReset` - never executed.

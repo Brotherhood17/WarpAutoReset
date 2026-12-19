@@ -194,10 +194,11 @@ public static class WarpInput
 
 # ---- settings --------------------------------------------------------------
 $script:WarpContinueDefaults = [ordered]@{
-    auto_continue   = $true
-    continue_prompt = 'continue'
-    window_title    = '(?i)^(OC\b|OpenCode\b)'
-    settle_ms       = 1500
+    auto_continue       = $true
+    continue_prompt     = 'continue'
+    window_title        = '(?i)^(OC\b|OpenCode\b)'
+    settle_ms           = 1500
+    max_rotate_attempts = 4
 }
 
 function Get-WarpContinueSettings {
@@ -226,6 +227,10 @@ function Get-WarpContinueSettings {
                 $ms = 0
                 if ([int]::TryParse([string]$raw.settle_ms, [ref]$ms)) { $s.settle_ms = $ms }
             }
+            if ($null -ne $raw.PSObject.Properties['max_rotate_attempts']) {
+                $ma = 0
+                if ([int]::TryParse([string]$raw.max_rotate_attempts, [ref]$ma)) { $s.max_rotate_attempts = $ma }
+            }
         } catch { }
     }
 
@@ -237,12 +242,16 @@ function Get-WarpContinueSettings {
     $settle = [int]$s.settle_ms
     if ($settle -lt 0) { $settle = 0 }
     if ($settle -gt 15000) { $settle = 15000 }
+    $tries = [int]$s.max_rotate_attempts
+    if ($tries -lt 1) { $tries = 1 }
+    if ($tries -gt 8) { $tries = 8 }
 
     return [pscustomobject]@{
-        auto_continue   = [bool]$s.auto_continue
-        continue_prompt = $prompt
-        window_title    = $title
-        settle_ms       = $settle
+        auto_continue       = [bool]$s.auto_continue
+        continue_prompt     = $prompt
+        window_title        = $title
+        settle_ms           = $settle
+        max_rotate_attempts = $tries
     }
 }
 
@@ -255,10 +264,11 @@ function Initialize-WarpContinueSettings {
     if (-not (Test-Path -LiteralPath $Path)) {
         try {
             $defaults = [ordered]@{
-                auto_continue   = $true
-                continue_prompt = 'continue'
-                window_title    = $script:WarpContinueDefaults.window_title
-                settle_ms       = $script:WarpContinueDefaults.settle_ms
+                auto_continue       = $true
+                continue_prompt     = 'continue'
+                window_title        = $script:WarpContinueDefaults.window_title
+                settle_ms           = $script:WarpContinueDefaults.settle_ms
+                max_rotate_attempts = $script:WarpContinueDefaults.max_rotate_attempts
             }
             $json = ($defaults | ConvertTo-Json) + "`r`n"
             [IO.File]::WriteAllText($Path, $json, (New-Object Text.UTF8Encoding($false)))

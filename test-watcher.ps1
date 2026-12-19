@@ -12,7 +12,7 @@ function Check {
 }
 function Start-Watcher {
     param([string]$Log, [string]$State, [int]$Cooldown, [int]$Max)
-    $args = "-NoProfile -ExecutionPolicy Bypass -File `"$T\warp-autoreset.ps1`" -DryRun -CooldownMinutes $Cooldown -MaxPerHour $Max -ManualDelaySeconds 0 -LogPath `"$Log`" -StateDir `"$State`""
+    $args = "-NoProfile -ExecutionPolicy Bypass -File `"$T\warp-autoreset.ps1`" -DryRun -CooldownMinutes $Cooldown -MaxPerHour $Max -ManualDelaySeconds 0 -MutexName `"Local\WarpAutoResetSandbox`" -LogPath `"$Log`" -StateDir `"$State`""
     $p = Start-Process powershell.exe -WindowStyle Hidden -ArgumentList $args -PassThru
     Start-Sleep -Milliseconds 2500
     return $p
