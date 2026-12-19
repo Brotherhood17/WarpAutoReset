@@ -161,7 +161,7 @@ try {
     $rollback = Join-Path $BaseDir 'rollback'
     if (Test-Path -LiteralPath $rollback) { Remove-Item -LiteralPath $rollback -Recurse -Force -ErrorAction SilentlyContinue }
     New-Item -ItemType Directory -Force -Path $rollback | Out-Null
-    $managed = @('warp-rotate.ps1', 'warp-autoreset.ps1', 'request-rotate.ps1', 'warp-status.ps1', 'warp-dashboard.ps1',
+    $managed = @('warp-rotate.ps1', 'warp-autoreset.ps1', 'warp-continue.ps1', 'request-rotate.ps1', 'warp-status.ps1', 'warp-dashboard.ps1',
                  'warp-update-lib.ps1', 'warp-update-apply.ps1', 'warp-update-finalize.ps1', 'warp-update-check.ps1',
                  'warp.ico', 'VERSION', 'task-spec')
     foreach ($n in $managed) {

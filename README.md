@@ -7,6 +7,7 @@ A fresh Cloudflare WARP exit IP whenever OpenCode hits its free usage limit - or
 ## What it does
 
 - **Automatic rotation** - a background watcher tails the OpenCode log. When a free-usage limit is logged it fires the pre-registered elevated `WarpRotate` task, WARP reconnects and the next message leaves from a new exit IP. OpenCode stays open.
+- **Auto-continue** - after a successful rotation the watcher brings the OpenCode terminal forward and types your prompt (default `continue`), so the model picks up where it left off without a keystroke.
 - **On demand** - press `ROTATE NOW` (or F5) on the dashboard, or type `/rotate` inside OpenCode. Rotations are capped at 6 per hour.
 - **Dashboard** - live egress IP, WARP route badge, watcher uptime, rotation totals, full history (`before -> after`, marked `NEW IP`, `SAME EDGE` or `FAILED`), a COPY IP button, and a footer with the installed version, update state and a CHECK button.
 - **Signed silent updates** - the watcher checks `releases/latest/download/update.json` at startup and roughly every 12 hours. A newer version is downloaded, verified, backed up, swapped and health-checked by the pre-registered elevated `WarpUpdateApply` task - no UAC prompt, no clicks.
@@ -51,6 +52,20 @@ To make the admin view possible the client sends a small JSON heartbeat to the a
 - No file contents, no log lines, no IP address, no username or hostname are stored. The server keeps an install row (first/last seen, version, OS, last event) and an event log.
 - If the endpoint is unreachable, events are queued in `%LOCALAPPDATA%\WarpAutoReset\telemetry-queue.jsonl` (capped at 40) and flushed on the next successful call.
 
+## Auto-continue
+
+After a successful rotation the watcher finds the terminal window whose title matches `window_title`, brings it to the front and types `continue_prompt` + Enter. Defaults:
+
+```json
+{
+  "auto_continue": true,
+  "continue_prompt": "continue",
+  "window_title": "(?i)^(OC\\b|OpenCode\\b)"
+}
+```
+
+The file is `%LOCALAPPDATA%\WarpAutoReset\settings.json` and is created on first run. Set `auto_continue` to `false` to disable it, change the prompt, or point `window_title` at your terminal's title (PowerShell/.NET regex). Keep the OpenCode tab active in its terminal; a minimized window is restored. Integrated editor terminals do not expose a per-tab title, so a standalone terminal window works best.
+
 ## Dashboard preview
 
 ![Setup](docs/preview-installer.png)
@@ -76,6 +91,7 @@ Preview the setup window without installing: `WarpAutoReset-Install.bat -Preview
 ```
 src/                  runtime scripts + installer source (ASCII-only .ps1 for PS 5.1)
   warp-autoreset.ps1    watcher: log tail, rotation trigger, update check, heartbeat
+  warp-continue.ps1     auto-continue: focus the OpenCode window, type the prompt
   warp-rotate.ps1       elevated rotation worker (WARP disconnect/connect/verify)
   request-rotate.ps1    user-level trigger that fires WarpRotate
   warp-status.ps1       console dashboard / JSON snapshot
@@ -119,5 +135,6 @@ GitHub download counts come from the public Releases API (15-minute cache); the 
 ## Notes
 
 - Rotation changes your exit IP only. If OpenCode's free limit is tied to your account rather than your IP, rotating will not reset it.
-- Cloudflare reassigns from a small pool, so `SAME EDGE` happens; press `ROTATE NOW` again for another roll.
+- Cloudflare reassigns from a small pool, so `SAME EDGE` happens; press `ROTATE NOW` again for another roll. Auto-continue only fires on a real IP change.
+- Auto-continue needs the OpenCode window title to match `window_title` in `settings.json`. If your terminal names the tab differently, change the regex.
 - Per-user state (watcher log, update state, install id, telemetry queue) lives in `%LOCALAPPDATA%\WarpAutoReset` - never executed.

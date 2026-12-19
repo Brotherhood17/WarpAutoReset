@@ -56,7 +56,7 @@ if ($PackageBase) {
 }
 
 $runtimeFiles = @(
-    'warp-rotate.ps1', 'warp-autoreset.ps1', 'request-rotate.ps1', 'warp-status.ps1', 'warp-dashboard.ps1',
+    'warp-rotate.ps1', 'warp-autoreset.ps1', 'warp-continue.ps1', 'request-rotate.ps1', 'warp-status.ps1', 'warp-dashboard.ps1',
     'warp-update-lib.ps1', 'warp-update-apply.ps1', 'warp-update-finalize.ps1', 'warp-update-check.ps1'
 )
 
@@ -152,6 +152,7 @@ foreach ($n in @($runtimeFiles + 'warp.ico')) {
 $installer = [IO.File]::ReadAllText((Join-Path $src 'installer.ps1'))
 $installer = $installer.Replace('{{ROTATE}}', $b64['warp-rotate.ps1'])
 $installer = $installer.Replace('{{AUTORESET}}', $b64['warp-autoreset.ps1'])
+$installer = $installer.Replace('{{CONTINUE}}', $b64['warp-continue.ps1'])
 $installer = $installer.Replace('{{REQUEST}}', $b64['request-rotate.ps1'])
 $installer = $installer.Replace('{{STATUS}}', $b64['warp-status.ps1'])
 $installer = $installer.Replace('{{DASHBOARD}}', $b64['warp-dashboard.ps1'])
@@ -255,6 +256,12 @@ Automatic rotation:
   - When OpenCode logs a free-usage limit, the background watcher starts
     the elevated WarpRotate task. WARP reconnects and your next message
     leaves from the new IP. OpenCode stays open.
+  - Auto-continue: after a successful rotation the watcher brings the
+    OpenCode terminal forward and types your prompt (default "continue")
+    plus Enter, so the model picks up without a keystroke.
+  - Settings live in %LOCALAPPDATA%\WarpAutoReset\settings.json:
+    auto_continue (true/false), continue_prompt (text), window_title
+    (.NET regex matched against visible window titles), settle_ms.
   - Manual: type /rotate inside OpenCode (or Ctrl+P, pick "rotate").
   - A Windows notification pops when the IP actually changes.
 
@@ -298,7 +305,12 @@ Notes:
   - Rotation changes your exit IP only. If OpenCode's free limit is tied
     to your account rather than your IP, a rotate will not reset it.
   - Cloudflare reassigns from a small pool, so SAME EDGE happens; click
-    ROTATE NOW again for another roll.
+    ROTATE NOW again for another roll. Auto-continue fires only on a
+    real IP change.
+  - Auto-continue matches the OpenCode window title; if your terminal
+    names it differently, adjust window_title in settings.json. The
+    watcher skips typing while you are actively using the keyboard
+    and mouse (idle wait up to 20 seconds).
   - Rotations are capped at 6 per hour by the watcher; ROTATE NOW goes
     through the same watcher and the same cap.
 '@

@@ -10,7 +10,8 @@
 
     Trigger : a NEW "Free usage limit reached" line in the OpenCode log, or a
               manual trigger file written by the /rotate button.
-    Action  : start the elevated WarpRotate task, wait for it, compare egress.
+    Action  : start the elevated WarpRotate task, wait for it, compare egress,
+              then type the continue prompt into the OpenCode window.
 #>
 [CmdletBinding()]
 param(
@@ -28,6 +29,8 @@ $here           = $PSScriptRoot
 $RotateTask     = 'WarpRotate'
 $RotateScript   = Join-Path $here 'warp-rotate.ps1'
 $UpdateLib      = Join-Path $here 'warp-update-lib.ps1'
+$ContinueLib    = Join-Path $here 'warp-continue.ps1'
+$SettingsFile   = Join-Path $StateDir 'settings.json'
 $StateLog       = Join-Path $StateDir 'watcher.log'
 $TriggerFile    = Join-Path $StateDir 'rotate-now.trigger'
 $TriggerPattern = 'Free usage limit reached|used today''s free messages|QuotaExceeded'
@@ -68,6 +71,16 @@ try {
 
 # signed auto-update helpers (optional; the watcher keeps working without them)
 try { if (Test-Path -LiteralPath $UpdateLib) { . $UpdateLib } } catch { }
+
+# auto-continue helpers (optional; rotation still works without them)
+try {
+    if (Test-Path -LiteralPath $ContinueLib) {
+        . $ContinueLib
+        if (Get-Command 'Initialize-WarpContinueSettings' -ErrorAction SilentlyContinue) {
+            [void](Initialize-WarpContinueSettings -Path $SettingsFile)
+        }
+    }
+} catch { }
 
 # read only the bytes appended since the last offset --------------------------
 function Get-NewLogChunk {
@@ -120,6 +133,8 @@ function Show-RotationToast {
 }
 
 function Invoke-Rotate {
+    param([switch]$AutoContinue)
+
     if ($DryRun) { Write-Log '[dry-run] would rotate WARP in place.' 'Yellow'; return }
 
     $before = Get-EgressIp
@@ -175,7 +190,21 @@ function Invoke-Rotate {
     $after = Get-EgressIp
     $changed = if ($after -eq 'unknown') { 'unknown' } elseif ($before -ne $after) { 'ROTATED' } else { 'same edge' }
     Write-Log ("egress {0} -> {1}  [{2}]" -f $before, $after, $changed) 'Green'
-    if ($changed -eq 'ROTATED') { Show-RotationToast -Before $before -After $after }
+    if ($changed -eq 'ROTATED') {
+        Show-RotationToast -Before $before -After $after
+        if ($AutoContinue -and (Get-Command 'Send-WarpContinuePrompt' -ErrorAction SilentlyContinue)) {
+            try {
+                $cont = Send-WarpContinuePrompt -SettingsPath $SettingsFile
+                if ($cont.Ok) {
+                    Write-Log ("auto-continue: typed '{0}' into '{1}'" -f $cont.Prompt, $cont.Title) 'Green'
+                } elseif ($cont.Reason -and $cont.Reason -ne 'disabled') {
+                    Write-Log ("auto-continue: {0}" -f $cont.Reason) 'Yellow'
+                }
+            } catch {
+                Write-Log ("auto-continue error: {0}" -f $_.Exception.Message) 'Yellow'
+            }
+        }
+    }
 }
 
 # ---- main ---------------------------------------------------------------
@@ -263,6 +292,6 @@ while ($true) {
     $lastRotateSession = $sid
     $rotateTimes += $now
     Write-Log "FREE LIMIT REACHED (session $sid). rotating WARP in place..." 'Red'
-    Invoke-Rotate
+    Invoke-Rotate -AutoContinue
     Write-Log 'done; still watching.' 'Green'
 }

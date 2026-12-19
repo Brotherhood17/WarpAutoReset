@@ -138,6 +138,7 @@ if ($Worker) {
         New-Item -ItemType Directory -Force $ProgramDir | Out-Null
         Write-B64 '{{ROTATE}}'      (Join-Path $ProgramDir 'warp-rotate.ps1')
         Write-B64 '{{AUTORESET}}'   (Join-Path $ProgramDir 'warp-autoreset.ps1')
+        Write-B64 '{{CONTINUE}}'    (Join-Path $ProgramDir 'warp-continue.ps1')
         Write-B64 '{{REQUEST}}'     (Join-Path $ProgramDir 'request-rotate.ps1')
         Write-B64 '{{STATUS}}'      (Join-Path $ProgramDir 'warp-status.ps1')
         Write-B64 '{{DASHBOARD}}'   (Join-Path $ProgramDir 'warp-dashboard.ps1')
@@ -150,7 +151,7 @@ if ($Worker) {
         Set-Content -LiteralPath (Join-Path $ProgramDir 'task-spec') -Value '{{TASKSPEC}}' -Encoding ASCII
         Set-ProtectedAcl -Path $ProgramDir
         New-Item -ItemType Directory -Force $LocalDir | Out-Null
-        Report-Ok 'wrote 9 scripts + icon and locked permissions'
+        Report-Ok 'wrote 10 scripts + icon and locked permissions'
 
         Report 'STAGE' 'adding the /rotate button'
         New-Item -ItemType Directory -Force $CmdDir | Out-Null
@@ -495,7 +496,7 @@ $script:admin = ([Security.Principal.WindowsPrincipal][Security.Principal.Window
 $script:previewQueue = @(
     @('checking prerequisites',        'prerequisites checked - WARP and OpenCode found'),
     @('stopping previous install',     'previous watcher stopped'),
-    @('writing protected runtime',     'wrote 9 scripts + icon and locked permissions'),
+    @('writing protected runtime',     'wrote 10 scripts + icon and locked permissions'),
     @('adding the /rotate button',     '/rotate command + LABISTA shortcut created'),
     @('registering scheduled tasks',   'WarpRotate + WarpAutoReset + WarpUpdateApply registered'),
     @('starting the watcher',          'watcher Running')

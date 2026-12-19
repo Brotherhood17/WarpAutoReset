@@ -345,7 +345,7 @@ $xaml = @'
             </StackPanel>
           </Border>
         </StackPanel>
-        <TextBlock Grid.Column="1" Text="auto-rotates when OpenCode hits the free limit" Foreground="#4F657B" FontSize="11" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+        <TextBlock Grid.Column="1" Text="auto-rotates on limit - types continue after a fresh IP" Foreground="#4F657B" FontSize="11" HorizontalAlignment="Right" VerticalAlignment="Center"/>
       </Grid>
 
       <Border Grid.Row="4" Margin="22,12,22,0" Background="#0B141F" BorderBrush="#172A3F" BorderThickness="1" CornerRadius="14" Padding="20,12,12,10">
