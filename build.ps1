@@ -236,7 +236,13 @@ Install:
 Use the dashboard:
   - Start Menu -> LABISTA -> WARP Auto-Rotate
     or double-click WarpAutoReset-Dashboard.bat in this folder
-  - Live egress IP, WARP route badge, watcher uptime, rotation totals
+  - Speedometer cluster: the needle rests on live WARP health (100% only
+    when Cloudflare's trace says warp=on and WARP is connected, amber
+    when the tunnel is up but not routing, red when WARP is off / direct
+    IP) and revs to the redline while a rotation is running
+  - Tell-tales for WARP client, egress route, watcher and rotate task;
+    total / today / last rotation odometers; live egress IP inside the
+    dial (auto-fits IPv4 and IPv6)
   - Rotation history: every before -> after IP pair, marked NEW IP,
     SAME EDGE or FAILED
   - ROTATE NOW (or F5) pulls a fresh exit IP in about 30 seconds

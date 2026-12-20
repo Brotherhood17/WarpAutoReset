@@ -3,6 +3,8 @@
    A live front end over the verified engine:
      - reads real state through warp-status.ps1 -Json (background runspace)
      - ROTATE NOW calls request-rotate.ps1 and tracks rotations.log
+     - speedometer cluster: the needle rests on WARP health (trace warp=on +
+       Connected) and revs to the redline while a rotation is running
      - no console window, no extra dependencies, pure ASCII source
 
    Installed to %ProgramData%\WarpAutoReset\warp-dashboard.ps1 (read-only for
@@ -45,7 +47,7 @@ if (-not $created) { exit 0 }
 $xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="LABISTA - WARP Auto-Rotate" Width="960" Height="660"
+        Title="LABISTA - WARP Auto-Rotate" Width="960" Height="700"
         WindowStyle="None" ResizeMode="NoResize" WindowStartupLocation="CenterScreen"
         FontFamily="Segoe UI" UseLayoutRounding="True" SnapsToDevicePixels="True"
         TextOptions.TextFormattingMode="Display">
@@ -102,13 +104,16 @@ $xaml = @'
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="Button">
-            <Border x:Name="b" CornerRadius="12">
+            <Border x:Name="b" CornerRadius="14">
               <Border.Background>
                 <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
                   <GradientStop Color="#5AE9FF" Offset="0"/>
                   <GradientStop Color="#2AA6FF" Offset="1"/>
                 </LinearGradientBrush>
               </Border.Background>
+              <Border.Effect>
+                <DropShadowEffect Color="#45E3FF" BlurRadius="18" ShadowDepth="0" Opacity="0.38"/>
+              </Border.Effect>
               <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
             <ControlTemplate.Triggers>
@@ -196,10 +201,10 @@ $xaml = @'
         <Grid Height="33">
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="146"/>
-            <ColumnDefinition Width="230"/>
-            <ColumnDefinition Width="30"/>
-            <ColumnDefinition Width="230"/>
             <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="30"/>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
           </Grid.ColumnDefinitions>
           <TextBlock Text="{Binding Time}" Foreground="#667F97" FontFamily="Consolas" FontSize="11.5" VerticalAlignment="Center"/>
           <TextBlock Grid.Column="1" Text="{Binding From}" Foreground="#D9E9F8" FontFamily="Consolas" FontSize="12" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
@@ -217,8 +222,6 @@ $xaml = @'
     <Grid>
       <Grid.RowDefinitions>
         <RowDefinition Height="54"/>
-        <RowDefinition Height="Auto"/>
-        <RowDefinition Height="Auto"/>
         <RowDefinition Height="Auto"/>
         <RowDefinition Height="*"/>
         <RowDefinition Height="34"/>
@@ -254,104 +257,165 @@ $xaml = @'
         </Grid>
       </Border>
 
-      <Border Grid.Row="1" Margin="22,20,22,0" Background="#0B141F" BorderBrush="#172A3F" BorderThickness="1" CornerRadius="14" Padding="22,16,22,14">
-        <Grid>
-          <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="*"/>
-            <ColumnDefinition Width="Auto"/>
-          </Grid.ColumnDefinitions>
-          <StackPanel Grid.Column="0">
-            <TextBlock Text="CURRENT EGRESS IP" Foreground="#6E869D" FontSize="10.5" FontWeight="SemiBold"/>
-            <TextBlock x:Name="EgressIp" Text="checking..." Foreground="#F2F8FF" FontFamily="Consolas" FontSize="38" FontWeight="Bold" Margin="0,2,0,8"/>
-            <StackPanel Orientation="Horizontal">
-              <Border x:Name="RouteBadge" Background="#0E1B29" BorderBrush="#22384F" BorderThickness="1" CornerRadius="10" Padding="10,4">
-                <StackPanel Orientation="Horizontal">
-                  <Ellipse x:Name="RouteDot" Width="6" Height="6" Fill="#6E869D" VerticalAlignment="Center"/>
-                  <TextBlock x:Name="RouteText" Text="ROUTE ..." Foreground="#8FA9C2" FontSize="10.5" FontWeight="SemiBold" Margin="6,0,0,0"/>
-                </StackPanel>
-              </Border>
-              <Border x:Name="WarpChip" Background="#0E1B29" BorderBrush="#22384F" BorderThickness="1" CornerRadius="10" Padding="10,4" Margin="8,0,0,0">
-                <StackPanel Orientation="Horizontal">
-                  <Ellipse x:Name="WarpDot" Width="6" Height="6" Fill="#6E869D" VerticalAlignment="Center"/>
-                  <TextBlock x:Name="WarpText" Text="WARP ..." Foreground="#8FA9C2" FontSize="10.5" FontWeight="SemiBold" Margin="6,0,0,0"/>
-                </StackPanel>
-              </Border>
-              <Button x:Name="CopyBtn" Style="{StaticResource GhostButton}" Content="COPY IP" Margin="10,0,0,0" Padding="10,4" ToolTip="Copy the current egress IP"/>
+      <Grid Grid.Row="1" Margin="22,14,22,0" Height="350">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="372"/>
+          <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+
+        <StackPanel Grid.Column="0" HorizontalAlignment="Center" VerticalAlignment="Top">
+          <Canvas x:Name="Gauge" Width="316" Height="316" HorizontalAlignment="Center" VerticalAlignment="Top">
+            <Ellipse x:Name="RimGlow" Width="312" Height="312" Canvas.Left="2" Canvas.Top="2" Stroke="#45E3FF" StrokeThickness="5" Opacity="0.22"/>
+            <Ellipse x:Name="RimRing" Width="316" Height="316" Canvas.Left="0" Canvas.Top="0" Stroke="#1E3550" StrokeThickness="1.5"/>
+            <Ellipse x:Name="DialFace" Width="304" Height="304" Canvas.Left="6" Canvas.Top="6" Stroke="#22384F" StrokeThickness="2">
+              <Ellipse.Fill>
+                <RadialGradientBrush GradientOrigin="0.5,0.38" Center="0.5,0.46" RadiusX="0.62" RadiusY="0.62">
+                  <GradientStop Color="#13273C" Offset="0"/>
+                  <GradientStop Color="#0A1624" Offset="0.62"/>
+                  <GradientStop Color="#050B12" Offset="1"/>
+                </RadialGradientBrush>
+              </Ellipse.Fill>
+            </Ellipse>
+            <Canvas x:Name="GaugeTicks" Width="316" Height="316" Canvas.Left="0" Canvas.Top="0" IsHitTestVisible="False"/>
+            <Canvas x:Name="NeedleLayer" Width="316" Height="316" Canvas.Left="0" Canvas.Top="0" IsHitTestVisible="False">
+              <Canvas.RenderTransform>
+                <RotateTransform Angle="-120" CenterX="158" CenterY="158"/>
+              </Canvas.RenderTransform>
+              <Polygon Points="155.4,172 158,48 160.6,172">
+                <Polygon.Fill>
+                  <LinearGradientBrush StartPoint="0,1" EndPoint="0,0">
+                    <GradientStop Color="#2EC8EE" Offset="0"/>
+                    <GradientStop Color="#F2FBFF" Offset="0.72"/>
+                    <GradientStop Color="#FFFFFF" Offset="1"/>
+                  </LinearGradientBrush>
+                </Polygon.Fill>
+              </Polygon>
+              <Ellipse Width="24" Height="24" Canvas.Left="146" Canvas.Top="146" Fill="#08131F" Stroke="#45E3FF" StrokeThickness="2.5"/>
+              <Ellipse Width="8" Height="8" Canvas.Left="154" Canvas.Top="154" Fill="#EAFBFF"/>
+            </Canvas>
+            <TextBlock Text="E G R E S S   I P" Canvas.Left="58" Canvas.Top="220" Width="200" TextAlignment="Center" Foreground="#7B95B0" FontSize="9.5" FontWeight="SemiBold"/>
+            <TextBlock x:Name="EgressIp" Text="checking..." Canvas.Left="43" Canvas.Top="234" Width="230" TextAlignment="Center" Foreground="#F2F8FF" FontFamily="Consolas" FontSize="18" FontWeight="Bold"/>
+          </Canvas>
+          <Grid Margin="0,6,0,0" Height="26" Width="360" HorizontalAlignment="Center">
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" Margin="2,0,0,0" VerticalAlignment="Center">
+              <Ellipse x:Name="HealthDot" Width="8" Height="8" Fill="#6E869D" VerticalAlignment="Center"/>
+              <TextBlock Text="WARP HEALTH" Foreground="#5F7891" FontSize="9.5" FontWeight="SemiBold" Margin="7,0,0,0" VerticalAlignment="Center"/>
+              <TextBlock x:Name="HealthValue" Text="--" Foreground="#8FA9C2" FontSize="13" FontWeight="Bold" Margin="6,0,0,0" VerticalAlignment="Center"/>
+              <TextBlock x:Name="HealthWord" Text="waiting for snapshot" Foreground="#5F7891" FontSize="9.5" FontWeight="SemiBold" Margin="8,0,0,0" VerticalAlignment="Center"/>
             </StackPanel>
-          </StackPanel>
-          <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="24,0,0,0">
-            <Button x:Name="RotateBtn" Style="{StaticResource AccentButton}" Width="212" Height="56">
-              <TextBlock x:Name="RotateLabel" Text="ROTATE NOW" Foreground="#04131D" FontSize="15" FontWeight="Bold"/>
+            <Button x:Name="CopyBtn" Style="{StaticResource GhostButton}" Content="COPY IP" Padding="8,3" HorizontalAlignment="Right" VerticalAlignment="Center" ToolTip="Copy the current egress IP"/>
+          </Grid>
+        </StackPanel>
+
+        <Grid Grid.Column="1" Margin="16,0,0,0" VerticalAlignment="Top" Height="348">
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+          </Grid.RowDefinitions>
+
+          <Grid Grid.Row="0">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*"/>
+              <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+              <RowDefinition Height="56"/>
+              <RowDefinition Height="56"/>
+            </Grid.RowDefinitions>
+            <Border x:Name="WarpChip" Grid.Row="0" Grid.Column="0" Background="#0B141F" BorderBrush="#172A3F" BorderThickness="1" CornerRadius="12" Padding="14,0" Margin="0,0,8,8">
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="Auto"/>
+                  <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Ellipse x:Name="WarpDot" Width="10" Height="10" Fill="#6E869D" VerticalAlignment="Center"/>
+                <StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center">
+                  <TextBlock Text="WARP CLIENT" Foreground="#5F7891" FontSize="9.5" FontWeight="SemiBold"/>
+                  <TextBlock x:Name="WarpText" Text="..." Foreground="#8FA9C2" FontSize="14" FontWeight="Bold" Margin="0,1,0,0" TextTrimming="CharacterEllipsis"/>
+                </StackPanel>
+              </Grid>
+            </Border>
+            <Border x:Name="RouteBadge" Grid.Row="0" Grid.Column="1" Background="#0B141F" BorderBrush="#172A3F" BorderThickness="1" CornerRadius="12" Padding="14,0" Margin="0,0,0,8">
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="Auto"/>
+                  <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Ellipse x:Name="RouteDot" Width="10" Height="10" Fill="#6E869D" VerticalAlignment="Center"/>
+                <StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center">
+                  <TextBlock Text="EGRESS ROUTE" Foreground="#5F7891" FontSize="9.5" FontWeight="SemiBold"/>
+                  <TextBlock x:Name="RouteText" Text="..." Foreground="#8FA9C2" FontSize="14" FontWeight="Bold" Margin="0,1,0,0" TextTrimming="CharacterEllipsis"/>
+                </StackPanel>
+              </Grid>
+            </Border>
+            <Border x:Name="TaskWatcherChip" Grid.Row="1" Grid.Column="0" Background="#0B141F" BorderBrush="#172A3F" BorderThickness="1" CornerRadius="12" Padding="14,0" Margin="0,0,8,0">
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="Auto"/>
+                  <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Ellipse x:Name="TaskWatcherDot" Width="10" Height="10" Fill="#6E869D" VerticalAlignment="Center"/>
+                <StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center">
+                  <TextBlock Text="WATCHER" Foreground="#5F7891" FontSize="9.5" FontWeight="SemiBold"/>
+                  <TextBlock x:Name="TaskWatcherText" Text="..." Foreground="#8FA9C2" FontSize="14" FontWeight="Bold" Margin="0,1,0,0" TextTrimming="CharacterEllipsis"/>
+                </StackPanel>
+              </Grid>
+            </Border>
+            <Border x:Name="TaskRotateChip" Grid.Row="1" Grid.Column="1" Background="#0B141F" BorderBrush="#172A3F" BorderThickness="1" CornerRadius="12" Padding="14,0">
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="Auto"/>
+                  <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Ellipse x:Name="TaskRotateDot" Width="10" Height="10" Fill="#6E869D" VerticalAlignment="Center"/>
+                <StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center">
+                  <TextBlock Text="ROTATE TASK" Foreground="#5F7891" FontSize="9.5" FontWeight="SemiBold"/>
+                  <TextBlock x:Name="TaskRotateText" Text="..." Foreground="#8FA9C2" FontSize="14" FontWeight="Bold" Margin="0,1,0,0" TextTrimming="CharacterEllipsis"/>
+                </StackPanel>
+              </Grid>
+            </Border>
+          </Grid>
+
+          <Grid Grid.Row="1" Margin="0,10,0,0" Height="82">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*"/>
+              <ColumnDefinition Width="*"/>
+              <ColumnDefinition Width="1.35*"/>
+            </Grid.ColumnDefinitions>
+            <Border Grid.Column="0" Background="#060D16" BorderBrush="#172A3F" BorderThickness="1" CornerRadius="12" Padding="14,8" Margin="0,0,8,0">
+              <StackPanel>
+                <TextBlock Text="TOTAL" Foreground="#5F7891" FontSize="9.5" FontWeight="SemiBold"/>
+                <TextBlock x:Name="StatTotal" Text="0" Foreground="#F2F8FF" FontFamily="Consolas" FontSize="26" FontWeight="Bold" Margin="0,0,0,0"/>
+                <TextBlock Text="all rotations" Foreground="#42586E" FontSize="9.5"/>
+              </StackPanel>
+            </Border>
+            <Border Grid.Column="1" Background="#060D16" BorderBrush="#172A3F" BorderThickness="1" CornerRadius="12" Padding="14,8" Margin="0,0,8,0">
+              <StackPanel>
+                <TextBlock Text="TODAY" Foreground="#5F7891" FontSize="9.5" FontWeight="SemiBold"/>
+                <TextBlock x:Name="StatToday" Text="0" Foreground="#F2F8FF" FontFamily="Consolas" FontSize="26" FontWeight="Bold" Margin="0,0,0,0"/>
+                <TextBlock Text="since midnight" Foreground="#42586E" FontSize="9.5"/>
+              </StackPanel>
+            </Border>
+            <Border Grid.Column="2" Background="#060D16" BorderBrush="#172A3F" BorderThickness="1" CornerRadius="12" Padding="14,8">
+              <StackPanel>
+                <TextBlock Text="LAST ROTATION" Foreground="#5F7891" FontSize="9.5" FontWeight="SemiBold"/>
+                <TextBlock x:Name="StatLast" Text="-" Foreground="#F2F8FF" FontFamily="Consolas" FontSize="17" FontWeight="Bold" Margin="0,3,0,1"/>
+                <TextBlock x:Name="StatLastSub" Text="none yet" Foreground="#42586E" FontSize="9.5" TextTrimming="CharacterEllipsis"/>
+              </StackPanel>
+            </Border>
+          </Grid>
+
+          <StackPanel Grid.Row="2" Margin="0,10,0,0">
+            <Button x:Name="RotateBtn" Style="{StaticResource AccentButton}" Height="56">
+              <TextBlock x:Name="RotateLabel" Text="ROTATE NOW" Foreground="#04131D" FontSize="16" FontWeight="Bold"/>
             </Button>
-            <TextBlock x:Name="RotateHint" Text="fresh exit IP - takes about 30s" Foreground="#6E869D" FontSize="11.5" Margin="0,8,0,0" HorizontalAlignment="Center" TextAlignment="Center" Width="236" TextWrapping="Wrap" MinHeight="30"/>
+            <TextBlock x:Name="RotateHint" Text="fresh exit IP - takes about 30s" Foreground="#6E869D" FontSize="11.5" Margin="0,8,0,0" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" MinHeight="30"/>
           </StackPanel>
         </Grid>
-      </Border>
-
-      <Grid Grid.Row="2" Margin="22,14,22,0">
-        <Grid.ColumnDefinitions>
-          <ColumnDefinition Width="*"/>
-          <ColumnDefinition Width="*"/>
-          <ColumnDefinition Width="*"/>
-          <ColumnDefinition Width="1.25*"/>
-        </Grid.ColumnDefinitions>
-
-        <Border Grid.Column="0" Margin="0,0,12,0" Background="#0B141F" BorderBrush="#172A3F" BorderThickness="1" CornerRadius="12" Padding="16,11">
-          <StackPanel>
-            <TextBlock Text="ROTATIONS" Foreground="#6E869D" FontSize="10.5" FontWeight="SemiBold"/>
-            <TextBlock x:Name="StatTotal" Text="0" Foreground="#F2F8FF" FontSize="26" FontWeight="Bold" Margin="0,1,0,0"/>
-            <TextBlock Text="all time" Foreground="#5F7891" FontSize="11" TextTrimming="CharacterEllipsis"/>
-          </StackPanel>
-        </Border>
-
-        <Border Grid.Column="1" Margin="0,0,12,0" Background="#0B141F" BorderBrush="#172A3F" BorderThickness="1" CornerRadius="12" Padding="16,11">
-          <StackPanel>
-            <TextBlock Text="TODAY" Foreground="#6E869D" FontSize="10.5" FontWeight="SemiBold"/>
-            <TextBlock x:Name="StatToday" Text="0" Foreground="#F2F8FF" FontSize="26" FontWeight="Bold" Margin="0,1,0,0"/>
-            <TextBlock Text="since midnight" Foreground="#5F7891" FontSize="11" TextTrimming="CharacterEllipsis"/>
-          </StackPanel>
-        </Border>
-
-        <Border Grid.Column="2" Margin="0,0,12,0" Background="#0B141F" BorderBrush="#172A3F" BorderThickness="1" CornerRadius="12" Padding="16,11">
-          <StackPanel>
-            <TextBlock Text="WATCHER" Foreground="#6E869D" FontSize="10.5" FontWeight="SemiBold"/>
-            <TextBlock x:Name="StatWatcher" Text="..." Foreground="#8FA9C2" FontSize="20" FontWeight="Bold" Margin="0,4,0,1"/>
-            <TextBlock x:Name="StatWatcherSub" Text="checking" Foreground="#5F7891" FontSize="11" TextTrimming="CharacterEllipsis"/>
-          </StackPanel>
-        </Border>
-
-        <Border Grid.Column="3" Background="#0B141F" BorderBrush="#172A3F" BorderThickness="1" CornerRadius="12" Padding="16,11">
-          <StackPanel>
-            <TextBlock Text="LAST ROTATION" Foreground="#6E869D" FontSize="10.5" FontWeight="SemiBold"/>
-            <TextBlock x:Name="StatLast" Text="-" Foreground="#F2F8FF" FontFamily="Consolas" FontSize="18" FontWeight="Bold" Margin="0,4,0,2"/>
-            <TextBlock x:Name="StatLastSub" Text="none yet" Foreground="#5F7891" FontSize="11" TextTrimming="CharacterEllipsis"/>
-          </StackPanel>
-        </Border>
       </Grid>
 
-      <Grid Grid.Row="3" Margin="22,12,22,0">
-        <Grid.ColumnDefinitions>
-          <ColumnDefinition Width="Auto"/>
-          <ColumnDefinition Width="*"/>
-        </Grid.ColumnDefinitions>
-        <StackPanel Grid.Column="0" Orientation="Horizontal">
-          <Border x:Name="TaskRotateChip" Background="#0A1622" BorderBrush="#16293D" BorderThickness="1" CornerRadius="10" Padding="10,4">
-            <StackPanel Orientation="Horizontal">
-              <Ellipse x:Name="TaskRotateDot" Width="6" Height="6" Fill="#6E869D" VerticalAlignment="Center"/>
-              <TextBlock x:Name="TaskRotateText" Text="WarpRotate ..." Foreground="#8FA9C2" FontSize="11" Margin="6,0,0,0"/>
-            </StackPanel>
-          </Border>
-          <Border x:Name="TaskWatcherChip" Background="#0A1622" BorderBrush="#16293D" BorderThickness="1" CornerRadius="10" Padding="10,4" Margin="8,0,0,0">
-            <StackPanel Orientation="Horizontal">
-              <Ellipse x:Name="TaskWatcherDot" Width="6" Height="6" Fill="#6E869D" VerticalAlignment="Center"/>
-              <TextBlock x:Name="TaskWatcherText" Text="WarpAutoReset ..." Foreground="#8FA9C2" FontSize="11" Margin="6,0,0,0"/>
-            </StackPanel>
-          </Border>
-        </StackPanel>
-        <TextBlock Grid.Column="1" Text="auto-rotates on limit - types continue after a fresh IP" Foreground="#4F657B" FontSize="11" HorizontalAlignment="Right" VerticalAlignment="Center"/>
-      </Grid>
-
-      <Border Grid.Row="4" Margin="22,12,22,0" Background="#0B141F" BorderBrush="#172A3F" BorderThickness="1" CornerRadius="14" Padding="20,12,12,10">
+      <Border Grid.Row="2" Margin="22,12,22,0" Background="#0B141F" BorderBrush="#172A3F" BorderThickness="1" CornerRadius="14" Padding="20,12,12,10">
         <Grid>
           <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
@@ -370,7 +434,7 @@ $xaml = @'
         </Grid>
       </Border>
 
-      <Grid Grid.Row="5" Margin="24,0,16,0">
+      <Grid Grid.Row="3" Margin="24,0,16,0">
         <TextBlock x:Name="FooterBrand" Text="LABISTA  &#x00B7;  WARP AUTO-ROTATE" Foreground="#42586E" FontSize="10" VerticalAlignment="Center"/>
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
           <TextBlock x:Name="UpdateText" Text="" Foreground="#5F7891" FontSize="10" VerticalAlignment="Center" Margin="0,0,8,0"/>
@@ -419,7 +483,7 @@ $script:C = @{
     Amber = '#FFB547'; AmberBg = '#2B2210'; AmberBorder = '#6B5220'
     Red   = '#FF5E6C'; RedBg   = '#2B1218'; RedBorder   = '#6B2632'
     Cyan  = '#45E3FF'
-    Muted = '#8FA9C2'; Sub = '#5F7891'; ChipBg  = '#0E1B29'; ChipBorder  = '#22384F'
+    Muted = '#8FA9C2'; Sub = '#5F7891'; ChipBg  = '#0E1B29'; ChipBorder = '#22384F'
 }
 
 $script:appVersion = '0.0.0'
@@ -434,6 +498,198 @@ function Set-Pill($border, $dot, $tb, [string]$text, [string]$fg, [string]$bg, [
     if ($dot) { $dot.Fill = Br $fg }
     $tb.Text = $text
     $tb.Foreground = Br $fg
+}
+
+# ---- speedometer geometry --------------------------------------------------
+$script:gxC = 158.0
+$script:gyC = 158.0
+
+function AngleForValue([double]$v) {
+    return -120.0 + ([double]$v / 100.0) * 240.0
+}
+
+function PointAt([double]$deg, [double]$r) {
+    $rad = $deg * [Math]::PI / 180.0
+    return @{ X = $script:gxC + $r * [Math]::Sin($rad); Y = $script:gyC - $r * [Math]::Cos($rad) }
+}
+
+function Add-ZoneArc($canvas, [double]$a1, [double]$a2, [double]$r, [string]$hex, [double]$thick, [double]$opacity) {
+    $p1 = PointAt $a1 $r
+    $p2 = PointAt $a2 $r
+    $fig = New-Object System.Windows.Media.PathFigure
+    $fig.StartPoint = [System.Windows.Point]::new($p1.X, $p1.Y)
+    $seg = New-Object System.Windows.Media.ArcSegment
+    $seg.Point = [System.Windows.Point]::new($p2.X, $p2.Y)
+    $seg.Size = [System.Windows.Size]::new($r, $r)
+    $seg.IsLargeArc = (($a2 - $a1) -gt 180.0)
+    $seg.SweepDirection = [System.Windows.Media.SweepDirection]::Clockwise
+    $seg.RotationAngle = 0
+    [void]$fig.Segments.Add($seg)
+    $geo = New-Object System.Windows.Media.PathGeometry
+    [void]$geo.Figures.Add($fig)
+    $path = New-Object System.Windows.Shapes.Path
+    $path.Data = $geo
+    $path.Stroke = Br $hex
+    $path.StrokeThickness = $thick
+    $path.StrokeStartLineCap = [System.Windows.Media.PenLineCap]::Round
+    $path.StrokeEndLineCap = [System.Windows.Media.PenLineCap]::Round
+    $path.Opacity = $opacity
+    [void]$canvas.Children.Add($path)
+}
+
+function Initialize-Gauge {
+    $cv = Ui 'GaugeTicks'
+    # dim full-sweep track, then the three health zones: red 0-35, amber 35-70, green 70-100
+    Add-ZoneArc $cv -120.0 120.0 147.0 '#13273A' 6.0 1.0
+    Add-ZoneArc $cv (AngleForValue 0)  (AngleForValue 35)  147.0 $script:C.Red   5.0 0.95
+    Add-ZoneArc $cv (AngleForValue 35) (AngleForValue 70)  147.0 $script:C.Amber 5.0 0.95
+    Add-ZoneArc $cv (AngleForValue 70) (AngleForValue 100) 147.0 $script:C.Green 5.0 0.95
+
+    for ($v = 0; $v -le 100; $v += 5) {
+        $a = AngleForValue $v
+        if (($v % 20) -eq 0)      { $r1 = 128.0; $r2 = 140.0; $col = '#C8DCEF'; $th = 2.4 }
+        elseif (($v % 10) -eq 0)  { $r1 = 132.0; $r2 = 140.0; $col = '#7B95B0'; $th = 1.7 }
+        else                      { $r1 = 135.0; $r2 = 140.0; $col = '#3D5975'; $th = 1.1 }
+        $p1 = PointAt $a $r1
+        $p2 = PointAt $a $r2
+        $ln = New-Object System.Windows.Shapes.Line
+        $ln.X1 = $p1.X; $ln.Y1 = $p1.Y; $ln.X2 = $p2.X; $ln.Y2 = $p2.Y
+        $ln.Stroke = Br $col
+        $ln.StrokeThickness = $th
+        $ln.StrokeStartLineCap = [System.Windows.Media.PenLineCap]::Round
+        $ln.StrokeEndLineCap = [System.Windows.Media.PenLineCap]::Round
+        [void]$cv.Children.Add($ln)
+
+        if (($v % 20) -eq 0) {
+            $pn = PointAt $a 116.0
+            $tb = New-Object System.Windows.Controls.TextBlock
+            $tb.Text = [string]$v
+            $tb.Width = 36
+            $tb.TextAlignment = [System.Windows.TextAlignment]::Center
+            $tb.Foreground = Br '#8FA9C2'
+            $tb.FontSize = 11.5
+            $tb.FontWeight = [System.Windows.FontWeights]::SemiBold
+            [System.Windows.Controls.Canvas]::SetLeft($tb, ($pn.X - 18.0))
+            [System.Windows.Controls.Canvas]::SetTop($tb, ($pn.Y - 9.0))
+            [void]$cv.Children.Add($tb)
+        }
+    }
+}
+
+# ---- gauge motion ----------------------------------------------------------
+$script:needleMode   = 'init'   # init | idle | rev
+$script:needleTarget = $null
+$script:health       = $null
+
+function Animate-Needle([double]$to, [int]$ms) {
+    $rt = (Ui 'NeedleLayer').RenderTransform
+    $cur = [double]$rt.GetValue([System.Windows.Media.RotateTransform]::AngleProperty)
+    if ([double]::IsNaN($cur)) { $cur = $to }
+    $rt.BeginAnimation([System.Windows.Media.RotateTransform]::AngleProperty, $null)
+    $rt.Angle = $cur
+    $a = New-Object System.Windows.Media.Animation.DoubleAnimation
+    $a.From = $cur
+    $a.To = $to
+    $a.Duration = New-Object System.Windows.Duration -ArgumentList ([TimeSpan]::FromMilliseconds($ms))
+    $e = New-Object System.Windows.Media.Animation.CubicEase
+    $e.EasingMode = [System.Windows.Media.Animation.EasingMode]::EaseOut
+    $a.EasingFunction = $e
+    $a.FillBehavior = [System.Windows.Media.Animation.FillBehavior]::HoldEnd
+    $rt.BeginAnimation([System.Windows.Media.RotateTransform]::AngleProperty, $a)
+}
+
+function Start-NeedleRev {
+    $script:needleMode = 'rev'
+    $rt = (Ui 'NeedleLayer').RenderTransform
+    $cur = [double]$rt.GetValue([System.Windows.Media.RotateTransform]::AngleProperty)
+    if ([double]::IsNaN($cur)) { $cur = 0.0 }
+    $rt.BeginAnimation([System.Windows.Media.RotateTransform]::AngleProperty, $null)
+    $rt.Angle = $cur
+    $a = New-Object System.Windows.Media.Animation.DoubleAnimation
+    $a.From = 52.0
+    $a.To = 124.0
+    $a.Duration = New-Object System.Windows.Duration -ArgumentList ([TimeSpan]::FromMilliseconds(300))
+    $a.AutoReverse = $true
+    $a.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
+    $e = New-Object System.Windows.Media.Animation.SineEase
+    $e.EasingMode = [System.Windows.Media.Animation.EasingMode]::EaseInOut
+    $a.EasingFunction = $e
+    $rt.BeginAnimation([System.Windows.Media.RotateTransform]::AngleProperty, $a)
+
+    $glow = Ui 'RimGlow'
+    $glow.Stroke = Br $script:C.Cyan
+    $g = New-Object System.Windows.Media.Animation.DoubleAnimation
+    $g.From = 0.22
+    $g.To = 0.85
+    $g.Duration = New-Object System.Windows.Duration -ArgumentList ([TimeSpan]::FromMilliseconds(380))
+    $g.AutoReverse = $true
+    $g.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
+    $glow.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $g)
+}
+
+function Set-GaugeRest([string]$hex, [int]$value) {
+    $target = AngleForValue $value
+    $rt = (Ui 'NeedleLayer').RenderTransform
+    $glow = Ui 'RimGlow'
+    if ($script:needleMode -eq 'init') {
+        $rt.BeginAnimation([System.Windows.Media.RotateTransform]::AngleProperty, $null)
+        $rt.Angle = $target
+        $script:needleTarget = $target
+        $script:needleMode = 'idle'
+    } elseif ($script:needleMode -eq 'rev') {
+        $cur = [double]$rt.GetValue([System.Windows.Media.RotateTransform]::AngleProperty)
+        $rt.BeginAnimation([System.Windows.Media.RotateTransform]::AngleProperty, $null)
+        $rt.Angle = $cur
+        $glow.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $null)
+        $script:needleMode = 'idle'
+        $script:needleTarget = $target
+        Animate-Needle $target 520
+    } elseif ([Math]::Abs($target - $script:needleTarget) -gt 0.3) {
+        $script:needleTarget = $target
+        Animate-Needle $target 520
+    }
+    $glow.Stroke = Br $hex
+    $glow.Opacity = 0.30
+}
+
+function Get-WarpHealth($s) {
+    $warp  = [string]$s.Warp
+    $route = [string]$s.WarpRoute
+    $eg    = [string]$s.Egress
+    $C = $script:C
+    if ($route -eq 'on' -and $warp -eq 'Connected') {
+        return @{ Value = 100; Fg = $C.Green; Bg = $C.GreenBg; Bd = $C.GreenBorder; Word = 'ROUTING VIA WARP' }
+    }
+    if ($route -eq 'on') {
+        return @{ Value = 75; Fg = $C.Green; Bg = $C.GreenBg; Bd = $C.GreenBorder; Word = 'WARP ROUTE ON' }
+    }
+    if ($warp -eq 'Connected') {
+        if ($eg -eq 'unknown' -or -not $eg) {
+            return @{ Value = 50; Fg = $C.Amber; Bg = $C.AmberBg; Bd = $C.AmberBorder; Word = 'TUNNEL UP - NO TRACE' }
+        }
+        return @{ Value = 55; Fg = $C.Amber; Bg = $C.AmberBg; Bd = $C.AmberBorder; Word = 'TUNNEL UP - NOT ROUTING' }
+    }
+    if ($warp -eq 'Disconnected') {
+        return @{ Value = 12; Fg = $C.Red; Bg = $C.RedBg; Bd = $C.RedBorder; Word = 'WARP OFF - DIRECT IP' }
+    }
+    if ($warp -eq 'Unable') {
+        return @{ Value = 25; Fg = $C.Red; Bg = $C.RedBg; Bd = $C.RedBorder; Word = 'WARP UNABLE' }
+    }
+    if ($warp -eq 'not installed') {
+        return @{ Value = 8; Fg = $C.Red; Bg = $C.RedBg; Bd = $C.RedBorder; Word = 'NOT INSTALLED' }
+    }
+    return @{ Value = 20; Fg = $C.Red; Bg = $C.RedBg; Bd = $C.RedBorder; Word = 'STATUS UNKNOWN' }
+}
+
+function Set-Health($s) {
+    $h = Get-WarpHealth $s
+    $script:health = $h
+    (Ui 'HealthValue').Text = ("{0}%" -f $h.Value)
+    (Ui 'HealthValue').Foreground = Br $h.Fg
+    (Ui 'HealthWord').Text = $h.Word
+    (Ui 'HealthWord').Foreground = Br $h.Fg
+    (Ui 'HealthDot').Fill = Br $h.Fg
+    if ($script:needleMode -ne 'rev') { Set-GaugeRest $h.Fg $h.Value }
 }
 
 function Read-Rotations {
@@ -481,6 +737,7 @@ function Get-DiagnosticsText {
         $w = if ($null -ne $s.WatcherPid) { "running pid $($s.WatcherPid) up $($s.WatcherUp)" } else { 'not running' }
         [void]$o.Add(("watcher   : {0}" -f $w))
         [void]$o.Add(("egress    : {0}  route={1}  warp={2}" -f $s.Egress, $s.WarpRoute, $s.Warp))
+        [void]$o.Add(("health    : {0}" -f $(if ($script:health) { "$($script:health.Value)% $($script:health.Word)" } else { 'n/a' })))
         [void]$o.Add(("tasks     : WarpRotate={0} WarpAutoReset={1}" -f $s.RotateTask, $s.WatcherTask))
         [void]$o.Add(("rotations : total={0} today={1} week={2} last={3} {4}->{5}" -f $s.TotalRotates, $s.TodayRotates, $s.WeekRotates, $s.LastRotate, $s.LastFrom, $s.LastTo))
     } else {
@@ -608,88 +865,91 @@ function Update-FooterBadge {
 # ---- apply snapshot to the UI ----------------------------------------------
 function Apply-Snapshot($s) {
     $script:lastSnap = $s
+    $C = $script:C
 
-    # health pill
+    # health pill (title bar)
     $alive = ($null -ne $s.WatcherPid)
     $tasksOk = ($s.RotateTask -ne 'missing' -and $s.WatcherTask -ne 'missing')
     if ($alive -and $tasksOk) {
-        Set-Pill (Ui 'StatusPill') (Ui 'StatusDot') (Ui 'StatusText') 'LIVE' $script:C.Green $script:C.GreenBg $script:C.GreenBorder
+        Set-Pill (Ui 'StatusPill') (Ui 'StatusDot') (Ui 'StatusText') 'LIVE' $C.Green $C.GreenBg $C.GreenBorder
     } elseif ($alive) {
-        Set-Pill (Ui 'StatusPill') (Ui 'StatusDot') (Ui 'StatusText') 'PARTIAL' $script:C.Amber $script:C.AmberBg $script:C.AmberBorder
+        Set-Pill (Ui 'StatusPill') (Ui 'StatusDot') (Ui 'StatusText') 'PARTIAL' $C.Amber $C.AmberBg $C.AmberBorder
     } else {
-        Set-Pill (Ui 'StatusPill') (Ui 'StatusDot') (Ui 'StatusText') 'STOPPED' $script:C.Red $script:C.RedBg $script:C.RedBorder
+        Set-Pill (Ui 'StatusPill') (Ui 'StatusDot') (Ui 'StatusText') 'STOPPED' $C.Red $C.RedBg $C.RedBorder
     }
 
-    # egress ip
+    # egress ip inside the dial (font auto-fits IPv4 and 39-char IPv6)
     $ip = [string]$s.Egress
     $ipEl = Ui 'EgressIp'
-    if (-not $ip -or $ip -eq 'unknown') { $ipEl.Text = 'unreachable'; $ipEl.FontSize = 30; $ipEl.Foreground = Br $script:C.Amber }
-    else {
+    if (-not $ip -or $ip -eq 'unknown') {
+        $ipEl.Text = 'unreachable'; $ipEl.FontSize = 17; $ipEl.Foreground = Br $C.Amber
+    } else {
         $ipEl.Text = $ip
         $ipEl.Foreground = Br '#F2F8FF'
-        if ($ip.Length -le 16) { $ipEl.FontSize = 38 } elseif ($ip.Length -le 27) { $ipEl.FontSize = 31 } else { $ipEl.FontSize = 24 }
+        $len = $ip.Length
+        if ($len -le 15)      { $ipEl.FontSize = 22 }
+        elseif ($len -le 18)  { $ipEl.FontSize = 19 }
+        elseif ($len -le 24)  { $ipEl.FontSize = 14 }
+        elseif ($len -le 30)  { $ipEl.FontSize = 11.5 }
+        else                  { $ipEl.FontSize = 9 }
     }
 
-    # route pill
+    # route tell-tale
     if ($s.WarpRoute -eq 'on') {
-        Set-Pill (Ui 'RouteBadge') (Ui 'RouteDot') (Ui 'RouteText') 'VIA WARP' $script:C.Green $script:C.GreenBg $script:C.GreenBorder
+        Set-Pill (Ui 'RouteBadge') (Ui 'RouteDot') (Ui 'RouteText') 'VIA WARP' $C.Green $C.GreenBg $C.GreenBorder
     } elseif ($s.WarpRoute -eq 'off') {
-        Set-Pill (Ui 'RouteBadge') (Ui 'RouteDot') (Ui 'RouteText') 'DIRECT' $script:C.Amber $script:C.AmberBg $script:C.AmberBorder
+        Set-Pill (Ui 'RouteBadge') (Ui 'RouteDot') (Ui 'RouteText') 'DIRECT' $C.Amber $C.AmberBg $C.AmberBorder
     } else {
-        Set-Pill (Ui 'RouteBadge') (Ui 'RouteDot') (Ui 'RouteText') 'ROUTE UNKNOWN' $script:C.Muted $script:C.ChipBg $script:C.ChipBorder
+        Set-Pill (Ui 'RouteBadge') (Ui 'RouteDot') (Ui 'RouteText') 'UNKNOWN' $C.Muted $C.ChipBg $C.ChipBorder
     }
 
-    # warp pill
+    # warp tell-tale
     switch ([string]$s.Warp) {
-        'Connected'    { Set-Pill (Ui 'WarpChip') (Ui 'WarpDot') (Ui 'WarpText') 'WARP Connected'    $script:C.Green $script:C.GreenBg $script:C.GreenBorder }
-        'Disconnected' { Set-Pill (Ui 'WarpChip') (Ui 'WarpDot') (Ui 'WarpText') 'WARP Disconnected' $script:C.Red   $script:C.RedBg   $script:C.RedBorder }
-        'Unable'       { Set-Pill (Ui 'WarpChip') (Ui 'WarpDot') (Ui 'WarpText') 'WARP Unable'       $script:C.Amber $script:C.AmberBg $script:C.AmberBorder }
-        default        { Set-Pill (Ui 'WarpChip') (Ui 'WarpDot') (Ui 'WarpText') ("WARP " + [string]$s.Warp) $script:C.Amber $script:C.AmberBg $script:C.AmberBorder }
+        'Connected'    { Set-Pill (Ui 'WarpChip') (Ui 'WarpDot') (Ui 'WarpText') 'Connected'    $C.Green $C.GreenBg $C.GreenBorder }
+        'Disconnected' { Set-Pill (Ui 'WarpChip') (Ui 'WarpDot') (Ui 'WarpText') 'Disconnected' $C.Red   $C.RedBg   $C.RedBorder }
+        'Unable'       { Set-Pill (Ui 'WarpChip') (Ui 'WarpDot') (Ui 'WarpText') 'Unable'       $C.Amber $C.AmberBg $C.AmberBorder }
+        default        { Set-Pill (Ui 'WarpChip') (Ui 'WarpDot') (Ui 'WarpText') ([string]$s.Warp) $C.Amber $C.AmberBg $C.AmberBorder }
     }
 
-    # stats
+    # watcher tell-tale
+    if ($alive) {
+        $wtxt = "ONLINE  -  pid $($s.WatcherPid)"
+        Set-Pill (Ui 'TaskWatcherChip') (Ui 'TaskWatcherDot') (Ui 'TaskWatcherText') $wtxt $C.Green $C.GreenBg $C.GreenBorder
+    } else {
+        Set-Pill (Ui 'TaskWatcherChip') (Ui 'TaskWatcherDot') (Ui 'TaskWatcherText') 'OFFLINE' $C.Red $C.RedBg $C.RedBorder
+    }
+
+    # rotate task tell-tale
+    $trState = [string]$s.RotateTask
+    if ($trState -eq 'Ready') {
+        Set-Pill (Ui 'TaskRotateChip') (Ui 'TaskRotateDot') (Ui 'TaskRotateText') 'Ready' $C.Green $C.GreenBg $C.GreenBorder
+    } elseif ($trState -eq 'Running') {
+        Set-Pill (Ui 'TaskRotateChip') (Ui 'TaskRotateDot') (Ui 'TaskRotateText') 'Running' $C.Cyan '#0E2233' '#1F5A78'
+    } elseif ($trState -eq 'missing') {
+        Set-Pill (Ui 'TaskRotateChip') (Ui 'TaskRotateDot') (Ui 'TaskRotateText') 'missing' $C.Red $C.RedBg $C.RedBorder
+    } else {
+        Set-Pill (Ui 'TaskRotateChip') (Ui 'TaskRotateDot') (Ui 'TaskRotateText') $trState $C.Amber $C.AmberBg $C.AmberBorder
+    }
+
+    # odometer counters
     (Ui 'StatTotal').Text = [string]$s.TotalRotates
     (Ui 'StatToday').Text = [string]$s.TodayRotates
-
-    $sw = Ui 'StatWatcher'; $sws = Ui 'StatWatcherSub'
-    if ($alive) {
-        $sw.Text = 'ONLINE'; $sw.Foreground = Br $script:C.Green
-        $sub = "pid $($s.WatcherPid)"
-        if ($s.WatcherUp) { $sub += "  -  up $($s.WatcherUp)" }
-        $sws.Text = $sub; $sws.Foreground = Br $script:C.Sub
-    } else {
-        $sw.Text = 'OFFLINE'; $sw.Foreground = Br $script:C.Red
-        $sws.Text = 'process not found'; $sws.Foreground = Br $script:C.Red
-    }
 
     $sl = Ui 'StatLast'; $sls = Ui 'StatLastSub'
     if ($s.LastRotate) {
         try {
             $dt = [datetime]::ParseExact([string]$s.LastRotate, 'yyyy-MM-dd HH:mm:ss', $null)
             $sl.Text = $dt.ToString('HH:mm:ss')
-            if ($s.LastTo -eq 'not-connected') { $word = 'failed'; $fc = $script:C.Red }
-            elseif ($s.LastFrom -ne $s.LastTo) { $word = 'new ip'; $fc = $script:C.Green }
-            else { $word = 'same edge'; $fc = $script:C.Amber }
+            if ($s.LastTo -eq 'not-connected') { $word = 'failed'; $fc = $C.Red }
+            elseif ($s.LastFrom -ne $s.LastTo) { $word = 'new ip'; $fc = $C.Green }
+            else { $word = 'same edge'; $fc = $C.Amber }
             $sls.Text = "$($dt.ToString('yyyy-MM-dd'))  -  $word"
             $sls.Foreground = Br $fc
         } catch { $sl.Text = '-'; $sls.Text = 'parse error' }
     } else {
         $sl.Text = '-'
-        $sls.Text = 'none yet'; $sls.Foreground = Br $script:C.Sub
+        $sls.Text = 'none yet'; $sls.Foreground = Br $C.Sub
     }
-
-    # task chips
-    $trState = [string]$s.RotateTask
-    $trColor = if ($trState -eq 'missing') { $script:C.Red } elseif ($trState -eq 'Running') { $script:C.Cyan } elseif ($trState -eq 'Ready') { $script:C.Green } else { $script:C.Amber }
-    (Ui 'TaskRotateDot').Fill = Br $trColor
-    (Ui 'TaskRotateText').Foreground = Br $trColor
-    (Ui 'TaskRotateText').Text = "WarpRotate  $trState"
-
-    $twState = [string]$s.WatcherTask
-    $twColor = if ($twState -eq 'missing') { $script:C.Red } elseif ($twState -eq 'Running') { $script:C.Green } else { $script:C.Amber }
-    (Ui 'TaskWatcherDot').Fill = Br $twColor
-    (Ui 'TaskWatcherText').Foreground = Br $twColor
-    (Ui 'TaskWatcherText').Text = "WarpAutoReset  $twState"
 
     # history rows (latest first, max 8)
     $rows = @()
@@ -699,11 +959,11 @@ function Apply-Snapshot($s) {
         [array]::Reverse($shown)
         foreach ($r in $shown) {
             if ($r.To -eq 'not-connected') {
-                $badge = 'FAILED'; $fg = $script:C.Red; $bg = $script:C.RedBg; $bd = $script:C.RedBorder
+                $badge = 'FAILED'; $fg = $C.Red; $bg = $C.RedBg; $bd = $C.RedBorder
             } elseif ($r.From -ne $r.To) {
-                $badge = 'NEW IP'; $fg = $script:C.Green; $bg = $script:C.GreenBg; $bd = $script:C.GreenBorder
+                $badge = 'NEW IP'; $fg = $C.Green; $bg = $C.GreenBg; $bd = $C.GreenBorder
             } else {
-                $badge = 'SAME EDGE'; $fg = $script:C.Amber; $bg = $script:C.AmberBg; $bd = $script:C.AmberBorder
+                $badge = 'SAME EDGE'; $fg = $C.Amber; $bg = $C.AmberBg; $bd = $C.AmberBorder
             }
             $rows += [pscustomobject]@{
                 Time        = [string]$r.Time
@@ -719,6 +979,9 @@ function Apply-Snapshot($s) {
     (Ui 'HistoryList').ItemsSource = $rows
     (Ui 'HistoryEmpty').Visibility = if ($rows.Count -gt 0) { [Windows.Visibility]::Collapsed } else { [Windows.Visibility]::Visible }
     (Ui 'HistoryMeta').Text = if ($rows.Count -gt 0) { "latest $($rows.Count)" } else { '' }
+
+    # speedometer needle + health caption
+    Set-Health $s
 
     $taken = [string]$s.TakenAt
     $clock = if ($taken.Length -ge 19) { $taken.Substring(11, 8) } else { $taken }
@@ -737,6 +1000,7 @@ function Start-Rotate {
     (Ui 'RotateLabel').Text = 'ROTATING...'
     (Ui 'RotateHint').Foreground = Br $script:C.Cyan
     (Ui 'RotateHint').Text = 'asking the watcher to rotate WARP...'
+    try { Start-NeedleRev } catch { }
     try {
         Start-Process powershell.exe -WindowStyle Hidden -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$requestScript`"")
     } catch {
@@ -745,9 +1009,15 @@ function Start-Rotate {
         (Ui 'RotateLabel').Text = 'ROTATE NOW'
         (Ui 'RotateHint').Foreground = Br $script:C.Red
         (Ui 'RotateHint').Text = 'could not reach the watcher'
+        Restore-Gauge
         return
     }
     $script:nextSnap = [datetime]::MinValue
+}
+
+function Restore-Gauge {
+    if ($script:health) { Set-GaugeRest $script:health.Fg $script:health.Value }
+    else { Set-GaugeRest $script:C.Sub 0 }
 }
 
 function Finish-Rotate {
@@ -780,6 +1050,7 @@ function Finish-Rotate {
         'timeout' { $hint.Foreground = Br $script:C.Red;   $hint.Text = 'rotation timed out - check status' }
         default   { $hint.Foreground = Br $script:C.Muted; $hint.Text = 'fresh exit IP - takes about 30s' }
     }
+    Restore-Gauge
     $script:nextSnap = [datetime]::MinValue
 }
 
@@ -916,6 +1187,9 @@ $win.Add_Closed({
     try { $script:mutex.ReleaseMutex() } catch { }
 })
 
+try { Initialize-Gauge } catch {
+    try { (Ui 'FooterUpdated').Text = 'gauge init error: ' + $_.Exception.Message } catch { }
+}
 Start-Snapshot
 $script:timer.Start()
 [void]$win.ShowDialog()
