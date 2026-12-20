@@ -251,6 +251,10 @@ Use the dashboard:
     states, WARP state, egress IP and the last log lines
   - FEEDBACK opens the results and feedback thread on GitHub
     (github.com/Brotherhood17/WarpAutoReset/discussions/1)
+  - INJECT PROMPT (shown when inject_prompt_path is set in settings.json)
+    posts that file as the next user message straight into the active
+    OpenCode session through the local OpenCode v2 service API - no
+    keyboard, no clipboard, no input box. The reply streams normally.
   - Footer shows the installed version, update state and a CHECK button
 
 Automatic updates:
@@ -281,6 +285,11 @@ Automatic rotation:
     auto_continue (true/false), continue_prompt (text), window_title
     (.NET regex matched against visible window titles), settle_ms,
     max_rotate_attempts (1-8, default 4).
+    Optional prompt injection: inject_prompt_path (UTF-8 text file the
+    INJECT PROMPT button sends) and inject_session_id (pin one session
+    instead of following the OpenCode window title). Needs OpenCode v2
+    with its background service running; the button stays hidden until
+    inject_prompt_path points at an existing file.
   - Rotation only counts as a new IP when Cloudflare's trace says
     warp=on. If WARP stays off or unregistered, the watcher shows
     "WARP stayed disconnected" and tries to reconnect instead of calling

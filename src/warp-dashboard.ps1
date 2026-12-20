@@ -43,6 +43,13 @@ $created = $false
 $script:mutex = New-Object System.Threading.Mutex($true, 'Local\WarpAutoResetDashboard', [ref]$created)
 if (-not $created) { exit 0 }
 
+# OpenCode window discovery helpers (shared with the auto-continue library;
+# the prompt-inject button uses the window title to pick the live session)
+$continueLib = Join-Path $here 'warp-continue.ps1'
+if (Test-Path -LiteralPath $continueLib) {
+    try { . $continueLib } catch { }
+}
+
 # ---- XAML (ASCII only; glyphs are character entities) ----------------------
 $xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -159,6 +166,9 @@ $xaml = @'
           </ControlTemplate>
         </Setter.Value>
       </Setter>
+    </Style>
+    <Style x:Key="InjectButton" TargetType="Button" BasedOn="{StaticResource GhostButton}">
+      <Setter Property="Foreground" Value="#45E3FF"/>
     </Style>
     <Style TargetType="ScrollBar">
       <Setter Property="Width" Value="6"/>
@@ -438,6 +448,7 @@ $xaml = @'
         <TextBlock x:Name="FooterBrand" Text="LABISTA  &#x00B7;  WARP AUTO-ROTATE" Foreground="#42586E" FontSize="10" VerticalAlignment="Center"/>
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
           <TextBlock x:Name="UpdateText" Text="" Foreground="#5F7891" FontSize="10" VerticalAlignment="Center" Margin="0,0,8,0"/>
+          <Button x:Name="InjectBtn" Style="{StaticResource InjectButton}" Content="INJECT PROMPT" Padding="8,3" Margin="0,0,8,0" ToolTip="Send the configured prompt file straight into the active OpenCode session" VerticalAlignment="Center" Visibility="Collapsed"/>
           <Button x:Name="FeedbackBtn" Style="{StaticResource GhostButton}" Content="FEEDBACK" Padding="8,3" Margin="0,0,8,0" ToolTip="Open the results and feedback thread on GitHub" VerticalAlignment="Center"/>
           <Button x:Name="DiagBtn" Style="{StaticResource GhostButton}" Content="DIAGNOSE" Padding="8,3" Margin="0,0,8,0" ToolTip="Copy diagnostics to clipboard (version, tasks, logs)" VerticalAlignment="Center"/>
           <Button x:Name="CheckBtn" Style="{StaticResource GhostButton}" Content="CHECK" Padding="8,3" Margin="0,0,12,0" ToolTip="Check for updates" VerticalAlignment="Center"/>
@@ -772,6 +783,100 @@ function Get-DiagnosticsText {
     return ($o -join "`r`n")
 }
 
+# ---- prompt injection (OpenCode v2 local service API) ----------------------
+# Configured through %LOCALAPPDATA%\WarpAutoReset\settings.json:
+#   inject_prompt_path  file to send as the next user message (button hidden if unset)
+#   inject_session_id   optional pin to one session; otherwise the session shown in
+#                       the OpenCode window title is used, falling back to newest
+function Get-InjectConfig {
+    if (-not (Test-Path -LiteralPath $settingsFile)) { return $null }
+    $raw = $null
+    try { $raw = [IO.File]::ReadAllText($settingsFile) | ConvertFrom-Json } catch { return $null }
+    if (-not $raw) { return $null }
+    $path = ''
+    if ($null -ne $raw.PSObject.Properties['inject_prompt_path']) { $path = ([string]$raw.inject_prompt_path).Trim() }
+    if (-not $path) { return $null }
+    $sid = ''
+    if ($null -ne $raw.PSObject.Properties['inject_session_id']) { $sid = ([string]$raw.inject_session_id).Trim() }
+    $title = '(?i)^(OC\b|OpenCode\b)'
+    if ($null -ne $raw.PSObject.Properties['window_title']) {
+        $t = ([string]$raw.window_title).Trim()
+        if ($t) { $title = $t }
+    }
+    return [pscustomobject]@{ Path = $path; SessionId = $sid; WindowTitle = $title }
+}
+
+function Get-OpenCodeService {
+    $stateDir = Join-Path $env:USERPROFILE '.local\state\opencode'
+    if ($env:XDG_STATE_HOME) { $stateDir = Join-Path $env:XDG_STATE_HOME 'opencode' }
+    $svcFile = Join-Path $stateDir 'service.json'
+    if (-not (Test-Path -LiteralPath $svcFile)) { return $null }
+    try {
+        $svc = [IO.File]::ReadAllText($svcFile) | ConvertFrom-Json
+        $url = ([string]$svc.url).Trim().TrimEnd('/')
+        $pass = [string]$svc.password
+        if (-not $url -or -not $pass) { return $null }
+        $u = $null
+        if (-not [Uri]::TryCreate($url, [UriKind]::Absolute, [ref]$u)) { return $null }
+        if (-not $u.IsLoopback) { return $null }
+        if ($u.Scheme -ne 'http' -and $u.Scheme -ne 'https') { return $null }
+        $auth = 'Basic ' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('opencode:' + $pass))
+        return [pscustomobject]@{ Url = $url; Auth = $auth }
+    } catch { return $null }
+}
+
+function Resolve-InjectSession {
+    param($Svc, $Cfg)
+    if ($Cfg.SessionId) { return [pscustomobject]@{ Id = $Cfg.SessionId; Title = '(pinned)'; How = 'pinned' } }
+
+    $wantTitle = ''
+    try {
+        $w = Get-WarpContinueWindow -Pattern $Cfg.WindowTitle
+        if ($w -and $w.Title) {
+            $parts = ([string]$w.Title).Split('|')
+            if ($parts.Count -gt 1) { $wantTitle = $parts[$parts.Count - 1].Trim() }
+        }
+    } catch { }
+
+    $resp = $null
+    try {
+        $resp = Invoke-RestMethod -Uri ($Svc.Url + '/api/session?limit=50&order=desc') -Headers @{ Authorization = $Svc.Auth } -Method Get -TimeoutSec 10 -ErrorAction Stop
+    } catch { return $null }
+    $items = @($resp.data)
+    if ($items.Count -eq 0) { return $null }
+    if ($wantTitle) {
+        foreach ($it in $items) {
+            if ([string]$it.title -eq $wantTitle) {
+                return [pscustomobject]@{ Id = [string]$it.id; Title = [string]$it.title; How = 'title' }
+            }
+        }
+    }
+    return [pscustomobject]@{ Id = [string]$items[0].id; Title = [string]$items[0].title; How = 'newest' }
+}
+
+function Send-InjectPrompt {
+    $cfg = Get-InjectConfig
+    if (-not $cfg) { return 'nofile' }
+    if (-not (Test-Path -LiteralPath $cfg.Path -PathType Leaf)) { return 'nofile' }
+    $text = ''
+    try { $text = [IO.File]::ReadAllText($cfg.Path, [Text.Encoding]::UTF8) } catch { return 'failed' }
+    if (-not $text -or -not $text.Trim()) { return 'failed' }
+
+    $svc = Get-OpenCodeService
+    if (-not $svc) { return 'nooc' }
+    $target = Resolve-InjectSession $svc $cfg
+    if (-not $target -or -not $target.Id) { return 'nooc' }
+
+    try {
+        $body = @{ text = $text } | ConvertTo-Json -Compress -Depth 3
+        $bytes = [Text.Encoding]::UTF8.GetBytes($body)
+        $uri = "{0}/api/session/{1}/prompt" -f $svc.Url, [Uri]::EscapeDataString($target.Id)
+        $r = Invoke-RestMethod -Uri $uri -Headers @{ Authorization = $svc.Auth } -Method Post -ContentType 'application/json; charset=utf-8' -Body $bytes -TimeoutSec 15 -ErrorAction Stop
+        if ($r -and $r.data -and $r.data.id) { return 'ok' }
+        return 'failed'
+    } catch { return 'failed' }
+}
+
 # ---- state -----------------------------------------------------------------
 $script:lastSnap      = $null
 $script:ps            = $null
@@ -783,6 +888,9 @@ $script:rotateBaseline = 0
 $script:rotateLogStart = 0
 $script:copyResetAt   = $null
 $script:diagResetAt   = $null
+$script:injectBusy    = $false
+$script:injectDue     = $null
+$script:injectResetAt = $null
 $script:statusCode    = [IO.File]::ReadAllText($statusScript)
 $script:checking      = $false
 $script:checkUntil    = $null
@@ -1120,6 +1228,29 @@ function Invoke-Tick {
         $script:diagResetAt = $null
         (Ui 'DiagBtn').Content = 'DIAGNOSE'
     }
+    if ($script:injectBusy -and $script:injectDue -and $now -ge $script:injectDue) {
+        $script:injectDue = $null
+        $res = 'failed'
+        try { $res = Send-InjectPrompt } catch { $res = 'failed' }
+        $script:injectBusy = $false
+        $ib = Ui 'InjectBtn'
+        switch ($res) {
+            'ok'     { $ib.Content = 'INJECTED';       $ib.Foreground = Br $script:C.Green }
+            'nooc'   { $ib.Content = 'NO OPENCODE';    $ib.Foreground = Br $script:C.Amber }
+            'nofile' { $ib.Content = 'NO PROMPT FILE'; $ib.Foreground = Br $script:C.Amber }
+            default  { $ib.Content = 'FAILED';         $ib.Foreground = Br $script:C.Red }
+        }
+        $ib.IsEnabled = $true
+        $script:injectResetAt = (Get-Date).AddMilliseconds(1700)
+    }
+    if ($script:injectResetAt -and $now -ge $script:injectResetAt) {
+        $script:injectResetAt = $null
+        if (-not $script:injectBusy) {
+            $ib = Ui 'InjectBtn'
+            $ib.Content = 'INJECT PROMPT'
+            $ib.Foreground = Br $script:C.Cyan
+        }
+    }
 }
 
 # ---- events ----------------------------------------------------------------
@@ -1152,6 +1283,16 @@ function Invoke-Tick {
         (Ui 'DiagBtn').Content = 'FAILED'
     }
     $script:diagResetAt = (Get-Date).AddMilliseconds(1600)
+})
+(Ui 'InjectBtn').Add_Click({
+    if ($script:injectBusy) { return }
+    $script:injectBusy = $true
+    $script:injectDue = (Get-Date).AddMilliseconds(120)
+    $script:injectResetAt = $null
+    $ib = Ui 'InjectBtn'
+    $ib.IsEnabled = $false
+    $ib.Content = 'INJECTING...'
+    $ib.Foreground = Br $script:C.Cyan
 })
 (Ui 'CheckBtn').Add_Click({
     if ($script:checking) { return }
@@ -1187,6 +1328,13 @@ $win.Add_Closed({
     try { $script:mutex.ReleaseMutex() } catch { }
 })
 
+try {
+    $icfg = Get-InjectConfig
+    if ($icfg -and (Test-Path -LiteralPath $icfg.Path -PathType Leaf)) {
+        (Ui 'InjectBtn').Visibility = [Windows.Visibility]::Visible
+        (Ui 'InjectBtn').ToolTip = "Send $(Split-Path -Leaf $icfg.Path) straight into the active OpenCode session"
+    }
+} catch { }
 try { Initialize-Gauge } catch {
     try { (Ui 'FooterUpdated').Text = 'gauge init error: ' + $_.Exception.Message } catch { }
 }
