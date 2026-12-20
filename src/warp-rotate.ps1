@@ -88,7 +88,10 @@ function Invoke-Cli {
         if (Test-Path -LiteralPath $out) { $parts += [IO.File]::ReadAllText($out) }
         if (Test-Path -LiteralPath $err) { $parts += [IO.File]::ReadAllText($err) }
         $text = ((($parts -join ' ') -replace '\s+', ' ').Trim())
-        return @{ ok = ($p.ExitCode -eq 0); timedOut = $false; text = $text }
+        # PS 5.1 Start-Process -PassThru can report a null ExitCode for very
+        # short-lived console tools; warp-cli prints "Success" on success.
+        $ok = ($p.ExitCode -eq 0) -or ($text -match '\bSuccess\b')
+        return @{ ok = $ok; timedOut = $false; text = $text }
     } catch {
         return @{ ok = $false; timedOut = $false; text = ($_.Exception.Message -replace '\s+', ' ') }
     } finally {
