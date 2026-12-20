@@ -69,6 +69,55 @@ function Get-Trace {
     return @{ ip = 'unknown'; warp = '' }
 }
 
+function Invoke-Cli {
+    # warp-cli can block forever when the daemon is wedged (or missing a
+    # registration). Every call is bounded so a bad state can never hang the
+    # rotation task or the scheduled-task state machine.
+    param([string[]]$CliArgs, [int]$TimeoutSeconds = 25)
+    $id  = "warp-cli-$PID-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+    $out = Join-Path $env:TEMP "$id.out"
+    $err = Join-Path $env:TEMP "$id.err"
+    try {
+        $p = Start-Process -FilePath $cli -ArgumentList $CliArgs -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+        if (-not $p.WaitForExit($TimeoutSeconds * 1000)) {
+            try { $p.Kill() } catch { }
+            try { [void]$p.WaitForExit(3000) } catch { }
+            return @{ ok = $false; timedOut = $true; text = "timeout after ${TimeoutSeconds}s" }
+        }
+        $parts = @()
+        if (Test-Path -LiteralPath $out) { $parts += [IO.File]::ReadAllText($out) }
+        if (Test-Path -LiteralPath $err) { $parts += [IO.File]::ReadAllText($err) }
+        $text = ((($parts -join ' ') -replace '\s+', ' ').Trim())
+        return @{ ok = ($p.ExitCode -eq 0); timedOut = $false; text = $text }
+    } catch {
+        return @{ ok = $false; timedOut = $false; text = ($_.Exception.Message -replace '\s+', ' ') }
+    } finally {
+        Remove-Item -LiteralPath $out, $err -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Format-Step {
+    param([string]$Name, $Result)
+    if ($Result.ok) { return ("step {0}: ok{1}" -f $Name, $(if ($Result.text) { " ($($Result.text))" } else { '' })) }
+    return ("step {0}: FAILED{1}" -f $Name, $(if ($Result.text) { " ($($Result.text))" } else { '' }))
+}
+
+function Wait-Daemon {
+    param([int]$Seconds = 25)
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    while ((Get-Date) -lt $deadline) {
+        $r = Invoke-Cli -CliArgs @('status') -TimeoutSeconds 6
+        if (-not $r.timedOut -and $r.text -and $r.text -notmatch 'Unable to connect') { return $true }
+        Start-Sleep -Milliseconds 900
+    }
+    return $false
+}
+
+function Test-WarpConnected {
+    param($Result)
+    return ([string]$Result.text -match '(?im)^\s*(Status update:\s*)?Connected\b')
+}
+
 if (-not (Test-Path $cli)) {
     Write-Detail "fatal: warp-cli not found: $cli"
     Write-Host "  warp-cli not found: $cli" -ForegroundColor Red
@@ -103,60 +152,80 @@ if (-not $owned) {
 }
 
 try {
-    $stamp  = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
-    $before = (Get-Trace).ip
-    Write-Detail "rotation start (before=$before)"
+    $stamp   = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
+    $tb      = Get-Trace
+    $startIp = $tb.ip
+    Write-Detail ("rotation start (before={0}, warp={1})" -f $startIp, $(if ($tb.warp) { $tb.warp } else { 'unknown' }))
 
-    $steps = @(
-        @{ Name = 'disconnect';             Action = { & $cli disconnect } },
-        @{ Name = 'registration delete';    Action = { & $cli registration delete } },
-        @{ Name = 'restart CloudflareWARP'; Action = { Restart-Service -Name $svc -Force -ErrorAction Stop; Start-Sleep -Seconds 4 } },
-        @{ Name = 'registration new';       Action = { & $cli --accept-tos registration new } },
-        @{ Name = 'connect';                Action = { & $cli connect } }
-    )
+    # --- teardown ---------------------------------------------------------
+    Write-Host '  disconnect...' -ForegroundColor Cyan
+    $r = Invoke-Cli -CliArgs @('disconnect') -TimeoutSeconds 15
+    Write-Detail (Format-Step 'disconnect' $r)
 
-    foreach ($step in $steps) {
-        Write-Host "  $($step.Name)..." -ForegroundColor Cyan
-        try {
-            $out  = & $step.Action 2>&1 | ForEach-Object { $_.ToString() }
-            $text = (($out -join ' ') -replace '\s+', ' ').Trim()
-            Write-Detail ("step {0}: ok{1}" -f $step.Name, $(if ($text) { " ($text)" } else { '' }))
-        } catch {
-            Write-Detail ("step {0}: error ({1})" -f $step.Name, (($_.Exception.Message -replace '\s+', ' ').Trim()))
+    Write-Host '  registration delete...' -ForegroundColor Cyan
+    $r = Invoke-Cli -CliArgs @('registration', 'delete') -TimeoutSeconds 15
+    Write-Detail (Format-Step 'registration delete' $r)
+
+    Write-Host '  restart CloudflareWARP...' -ForegroundColor Cyan
+    try {
+        Restart-Service -Name $svc -Force -ErrorAction Stop
+        Start-Sleep -Seconds 2
+        $daemon = Wait-Daemon -Seconds 25
+        Write-Detail ("step restart {0}: ok (daemon ready={1})" -f $svc, $daemon)
+    } catch {
+        Write-Detail ("step restart {0}: FAILED ({1})" -f $svc, (($_.Exception.Message -replace '\s+', ' ').Trim()))
+    }
+
+    # --- registration new: bounded, retried with a daemon bounce ----------
+    $regOk = $false
+    for ($i = 1; $i -le 3; $i++) {
+        Write-Host ("  registration new ({0}/3)..." -f $i) -ForegroundColor Cyan
+        $r = Invoke-Cli -CliArgs @('--accept-tos', 'registration', 'new') -TimeoutSeconds 35
+        Write-Detail ("step registration new try {0}: {1}{2}" -f $i, $(if ($r.ok) { 'ok' } else { 'FAILED' }), $(if ($r.text) { " ($($r.text))" } else { '' }))
+        if ($r.ok -or $r.text -match 'Success') { $regOk = $true; break }
+        if ($i -lt 3) {
+            try { Restart-Service -Name $svc -Force -ErrorAction Stop } catch { }
+            [void](Wait-Daemon -Seconds 20)
+            Start-Sleep -Seconds 2
         }
     }
 
-    # warp-cli status prints "Status update: <state>". Anchor the match so
-    # "Disconnected" (which contains "connected") can never read as Connected.
-    $status = ''
-    $deadline = (Get-Date).AddSeconds(35)
-    do {
-        Start-Sleep -Seconds 2
-        $status = (& $cli status 2>&1 | Out-String)
-    } while ($status -notmatch '(?im)^\s*(Status update:\s*)?Connected\b' -and (Get-Date) -lt $deadline)
-    $connected = $status -match '(?im)^\s*(Status update:\s*)?Connected\b'
-    Write-Detail ("status poll: connected={0}" -f $connected)
+    # --- connect: status must read Connected, twice at most ---------------
+    $connected = $false
+    for ($i = 1; $i -le 2 -and -not $connected; $i++) {
+        Write-Host '  connect...' -ForegroundColor Cyan
+        $r = Invoke-Cli -CliArgs @('connect') -TimeoutSeconds 15
+        Write-Detail (Format-Step "connect try $i" $r)
+        $deadline = (Get-Date).AddSeconds(30)
+        do {
+            Start-Sleep -Seconds 2
+            $st = Invoke-Cli -CliArgs @('status') -TimeoutSeconds 8
+            $connected = Test-WarpConnected $st
+        } while (-not $connected -and (Get-Date) -lt $deadline)
+    }
+    Write-Detail ("status poll: connected={0} (registration ok={1})" -f $connected, $regOk)
 
-    # Confirm traffic actually egresses through WARP (trace says warp=on).
+    # --- confirm traffic actually egresses through WARP (trace warp=on) ----
     $after  = 'unknown'
     $warpOn = $false
     for ($i = 0; $i -lt 15; $i++) {
         $t = Get-Trace
-        if ($t.ip -ne 'unknown') {
-            $after = $t.ip
-            if ($t.warp -eq 'on') { $warpOn = $true; break }
-        }
+        if ($t.ip -ne 'unknown') { $after = $t.ip }
+        if ($t.warp -eq 'on') { $warpOn = $true; break }
         Start-Sleep -Seconds 2
     }
 
-    if ($connected) {
-        $line = "{0}  {1} -> {2}" -f $stamp, $before, $after
-        Write-Detail ("rotation done: connected, warp={0}, egress {1} -> {2}, unchanged={3}" -f $(if ($warpOn) { 'on' } else { 'off/unset' }), $before, $after, ($before -eq $after))
-        Write-Host "  Connected.  $before -> $after" -ForegroundColor Green
+    # The trace is the ground truth: Connected without warp=on means traffic
+    # is still leaving on the real ISP IP.
+    $ok = $warpOn
+    if ($ok) {
+        $line = "{0}  {1} -> {2}" -f $stamp, $startIp, $after
+        Write-Detail ("rotation done: connected={0}, warp=on, egress {1} -> {2}, unchanged={3}" -f $connected, $startIp, $after, ($startIp -eq $after))
+        Write-Host "  Connected.  $startIp -> $after" -ForegroundColor Green
     } else {
-        $line = "{0}  {1} -> not-connected" -f $stamp, $before
-        Write-Detail 'rotation failed: WARP did not report Connected within 35s'
-        Write-Host '  WARP did not report Connected within 35s.' -ForegroundColor Yellow
+        $line = "{0}  {1} -> not-connected" -f $stamp, $startIp
+        Write-Detail ("rotation FAILED: connected={0}, warp={1}, egress {2}" -f $connected, $(if ($warpOn) { 'on' } else { 'off/unset' }), $after)
+        Write-Host ("  WARP did not come back (connected={0}, warp={1})." -f $connected, $(if ($warpOn) { 'on' } else { 'off' })) -ForegroundColor Yellow
     }
 
     try {
@@ -165,7 +234,7 @@ try {
         Write-Detail ("could not write history: {0}" -f $_.Exception.Message)
     }
 
-    if ($connected) { exit 0 } else { exit 1 }
+    if ($ok) { exit 0 } else { exit 1 }
 } finally {
     try { if ($owned) { $mutex.ReleaseMutex() } } catch { }
     $mutex.Dispose()

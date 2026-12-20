@@ -119,6 +119,41 @@ function Get-Trace {
 
 function Get-EgressIp { (Get-Trace).ip }
 
+function Invoke-WarpCli {
+    # bounded warp-cli call for watcher-side repair (never blocks the loop)
+    param([string[]]$CliArgs, [int]$TimeoutSeconds = 12)
+    $cli = Join-Path $env:ProgramFiles 'Cloudflare\Cloudflare WARP\warp-cli.exe'
+    if (-not (Test-Path -LiteralPath $cli)) { return @{ ok = $false; text = 'warp-cli not found' } }
+    $id  = "warp-w-$PID-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+    $out = Join-Path $env:TEMP "$id.out"
+    $err = Join-Path $env:TEMP "$id.err"
+    try {
+        $p = Start-Process -FilePath $cli -ArgumentList $CliArgs -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+        if (-not $p.WaitForExit($TimeoutSeconds * 1000)) {
+            try { $p.Kill() } catch { }
+            try { [void]$p.WaitForExit(2500) } catch { }
+            return @{ ok = $false; text = "timeout after ${TimeoutSeconds}s" }
+        }
+        return @{ ok = ($p.ExitCode -eq 0); text = '' }
+    } catch {
+        return @{ ok = $false; text = ($_.Exception.Message -replace '\s+', ' ') }
+    } finally {
+        Remove-Item -LiteralPath $out, $err -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Get-WarpEgress {
+    # returns the trace only when traffic really leaves through WARP (warp=on)
+    param([int]$WaitSeconds = 0)
+    $deadline = (Get-Date).AddSeconds($WaitSeconds)
+    while ($true) {
+        $t = Get-Trace
+        if ($t.warp -eq 'on' -and $t.ip -ne 'unknown') { return $t }
+        if ((Get-Date) -ge $deadline) { return $t }
+        Start-Sleep -Seconds 2
+    }
+}
+
 function Show-RotationToast {
     param([string]$Title = 'WARP rotated', [string]$Line1 = '', [string]$Line2 = '')
     try {
@@ -152,8 +187,14 @@ function Invoke-Rotate {
     if ($maxAttempts -lt 1) { $maxAttempts = 1 }
     if ($maxAttempts -gt 8) { $maxAttempts = 8 }
 
-    $before  = Get-EgressIp
-    $after   = $before
+    # A real egress baseline must come from a WARP-routed trace. Reading the
+    # raw ISP IP here is what made a dead WARP look like a successful rotation.
+    $tb      = Get-Trace
+    $before  = if ($tb.warp -eq 'on' -and $tb.ip -ne 'unknown') { $tb.ip } else { 'warp-off' }
+    if ($before -eq 'warp-off') {
+        Write-Log ("WARP is not routing before rotation (trace ip {0}); rotate will re-register it." -f $tb.ip) 'Yellow'
+    }
+    $after   = 'warp-off'
     $changed = 'same edge'
     $attempt = 0
     $task    = Get-ScheduledTask -TaskName $RotateTask -ErrorAction SilentlyContinue
@@ -180,7 +221,7 @@ function Invoke-Rotate {
                 # task to enter Running, then wait for it to leave Running.
                 # (Get-ScheduledTaskInfo.LastRunTime proved unreliable on some
                 # builds - it returned future timestamps - so it is not used here.)
-                $deadline = $started.AddSeconds(120)
+                $deadline = $started.AddSeconds(190)
                 $grace    = $started.AddSeconds(15)
                 $t = $null
                 $ran = $false
@@ -194,7 +235,13 @@ function Invoke-Rotate {
                 }
                 $state  = if ($t) { $t.State } else { 'missing' }
                 $result = ''
-                if ($ran) {
+                if ($state -eq 'Running') {
+                    # a wedged warp-cli call can leave the task Running forever
+                    # (MultipleInstances=IgnoreNew would then swallow every
+                    # retry). Stop it so the next attempt can start cleanly.
+                    try { Stop-ScheduledTask -TaskName $RotateTask -ErrorAction Stop } catch { }
+                    Write-Log 'rotate task still running after 190s; stopped it.' 'Red'
+                } elseif ($ran) {
                     $info = Get-ScheduledTaskInfo -TaskName $RotateTask -ErrorAction SilentlyContinue
                     if ($info) { $result = $info.LastTaskResult }
                     Write-Log ("rotate task finished ({0}, exit {1})." -f $state, $result) 'Cyan'
@@ -212,10 +259,29 @@ function Invoke-Rotate {
             }
         }
 
-        $after = Get-EgressIp
-        $changed = if ($after -eq 'unknown') { 'unknown' } elseif ($after -ne $before) { 'ROTATED' } else { 'same edge' }
+        # WARP can take a few seconds to pass traffic after connect. Only a
+        # trace with warp=on is a real egress IP; anything else is a failure.
+        $ta = Get-WarpEgress -WaitSeconds 10
+        if ($ta.warp -ne 'on') {
+            # registration may be missing: a connect from the user session can
+            # restore the tunnel without another elevation prompt
+            $rc = Invoke-WarpCli -CliArgs @('connect') -TimeoutSeconds 12
+            Write-Log ("WARP not routing after rotate; connect request {0}." -f $(if ($rc.ok) { 'sent' } else { 'failed: ' + $rc.text })) 'Yellow'
+            if ($rc.ok) { $ta = Get-WarpEgress -WaitSeconds 15 }
+        }
+        $warpOn = ($ta.warp -eq 'on' -and $ta.ip -ne 'unknown')
+        $after  = if ($ta.ip -ne 'unknown') { $ta.ip } else { 'unknown' }
+        if (-not $warpOn) {
+            $changed = if ($after -eq 'unknown') { 'unknown' } else { 'warp-off' }
+        } elseif ($before -eq 'warp-off') {
+            $changed = 'ROTATED'
+        } elseif ($after -ne $before) {
+            $changed = 'ROTATED'
+        } else {
+            $changed = 'same edge'
+        }
         Write-Log ("egress {0} -> {1}  [{2}]  attempt {3}/{4}" -f $before, $after, $changed, $attempt, $maxAttempts) $(if ($changed -eq 'ROTATED') { 'Green' } else { 'Yellow' })
-        if ($changed -eq 'ROTATED') { break }
+        if ($changed -eq 'ROTATED' -or $changed -eq 'warp-off') { break }
     }
 
     # One stable marker line for the dashboard (warp-dashboard.ps1 parses this).
@@ -239,6 +305,9 @@ function Invoke-Rotate {
     } elseif ($changed -eq 'unknown') {
         Write-Log 'rotation failed: egress IP could not be read after WARP reconnect.' 'Red'
         Show-RotationToast -Title 'WARP rotation failed' -Line1 ("egress IP unreachable after $attempt attempt(s)") -Line2 'Open the dashboard and check WARP status'
+    } elseif ($changed -eq 'warp-off') {
+        Write-Log ("rotation failed: WARP is not connected after {0} attempt(s) (egress {1} is not WARP). Run ROTATE NOW to re-register." -f $attempt, $after) 'Red'
+        Show-RotationToast -Title 'WARP not connected' -Line1 ("rotation left WARP off; egress stayed on {0}" -f $after) -Line2 'Run ROTATE NOW or check the dashboard'
     } else {
         Write-Log ("still same edge after {0} attempt(s); WARP free pool kept returning {1}." -f $attempt, $before) 'Red'
         Show-RotationToast -Title 'Still same edge' -Line1 ("WARP returned {0} {1} time(s) in a row" -f $before, $attempt) -Line2 'Try again later or toggle WARP manually'

@@ -275,6 +275,10 @@ Automatic rotation:
     auto_continue (true/false), continue_prompt (text), window_title
     (.NET regex matched against visible window titles), settle_ms,
     max_rotate_attempts (1-8, default 4).
+  - Rotation only counts as a new IP when Cloudflare's trace says
+    warp=on. If WARP stays off or unregistered, the watcher shows
+    "WARP stayed disconnected" and tries to reconnect instead of calling
+    your real ISP IP a rotation.
   - Manual: type /rotate inside OpenCode (or Ctrl+P, pick "rotate").
   - A Windows notification pops when the IP actually changes.
 

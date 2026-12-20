@@ -772,6 +772,10 @@ function Finish-Rotate {
             $hint.Foreground = Br $script:C.Red
             $hint.Text = if ($Tries -gt 1) { "rotation failed after $Tries tries - check status" } else { 'WARP did not reconnect - check status' }
         }
+        'warpoff' {
+            $hint.Foreground = Br $script:C.Red
+            $hint.Text = 'WARP stayed disconnected - run ROTATE NOW to re-register'
+        }
         'refused' { $hint.Foreground = Br $script:C.Amber; $hint.Text = 'hourly cap reached - try again later' }
         'timeout' { $hint.Foreground = Br $script:C.Red;   $hint.Text = 'rotation timed out - check status' }
         default   { $hint.Foreground = Br $script:C.Muted; $hint.Text = 'fresh exit IP - takes about 30s' }
@@ -813,7 +817,7 @@ function Invoke-Tick {
             $w = @(Get-WatcherLogLines)
             $newW = @($w | Select-Object -Skip $script:rotateLogStart)
             $sig = ($newW -join "`n")
-            $res = [regex]::Match($sig, 'rotation result: (ROTATED|same edge|unknown) after (\d+) attempt')
+            $res = [regex]::Match($sig, 'rotation result: (ROTATED|same edge|warp-off|unknown) after (\d+) attempt')
             if ($sig -match 'manual rotate refused') {
                 Finish-Rotate 'refused' $null 0
             } elseif ($res.Success) {
@@ -823,6 +827,7 @@ function Invoke-Tick {
                 $last = if ($rows.Count -gt $script:rotateBaseline) { $rows[-1] } else { $null }
                 if ($kind -eq 'ROTATED') { Finish-Rotate 'new' $last $tries }
                 elseif ($kind -eq 'same edge') { Finish-Rotate 'same' $last $tries }
+                elseif ($kind -eq 'warp-off') { Finish-Rotate 'warpoff' $last $tries }
                 else { Finish-Rotate 'failed' $last $tries }
             } elseif ($elapsed -gt 480) {
                 Finish-Rotate 'timeout' $null 0

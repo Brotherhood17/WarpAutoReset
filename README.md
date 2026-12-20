@@ -145,4 +145,5 @@ GitHub download counts come from the public Releases API (15-minute cache); the 
 - Rotation changes your exit IP only. If OpenCode's free limit is tied to your account rather than your IP, rotating will not reset it.
 - Cloudflare reassigns from a small pool, so `SAME EDGE` happens; the watcher now re-rolls automatically up to `max_rotate_attempts` times before giving up and sending a toast. Auto-continue only fires on a real IP change.
 - Auto-continue needs the OpenCode window title to match `window_title` in `settings.json`. If your terminal names the tab differently, change the regex.
+- Rotation only counts as successful when Cloudflare's trace says `warp=on`. If WARP stays unregistered or disconnected, the raw ISP IP is never reported as a new IP: the watcher shows `WARP stayed disconnected`, retries registration with bounded timeouts, stops a wedged rotate task, and tries a user-level reconnect.
 - Per-user state (watcher log, update state, install id, telemetry queue) lives in `%LOCALAPPDATA%\WarpAutoReset` - never executed.
