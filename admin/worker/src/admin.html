@@ -472,6 +472,8 @@ window.__GEO_ISO__={"AD":["020","Andorra"],"AE":["784","United Arab Emirates"],"
     return rows;
   }
 
+  function geoPlural(n, one, many) { return Number(n) === 1 ? one : many; }
+
   function renderWorld(d) {
     var w = state.world, inst = d.installs || {}, dl = d.downloads || {};
     var ranked = geoRanked(d);
@@ -489,7 +491,7 @@ window.__GEO_ISO__={"AD":["020","Andorra"],"AE":["784","United Arab Emirates"],"
       '<div class="card-sub">with at least one ' + esc(metricOne) + ' (' + rangeLabel + ')</div>' +
       '<div class="card-foot">installs mapped <span class="mono">' + fmtN(inst.mapped) + '</span> &middot; downloads mapped <span class="mono">' + fmtN(mappedDl) + '</span></div></div>' +
       '<div class="card"><div class="label">TOP COUNTRY</div><div class="value">' + (top ? esc(top.code) : '&mdash;') + '</div>' +
-      '<div class="card-sub">' + (top ? esc(top.name) + ' &middot; <b>' + fmtN(top.value) + '</b> ' + esc(metricLabel) : 'no mapped country data yet') + '</div>' +
+      '<div class="card-sub">' + (top ? esc(top.name) + ' &middot; <b>' + fmtN(top.value) + '</b> ' + esc(geoPlural(top.value, metricOne, metricLabel)) : 'no mapped country data yet') + '</div>' +
       '<div class="card-foot">' + (top && total ? (Math.round(top.value / total * 1000) / 10) + '% of mapped ' + esc(metricLabel) + ' in range' : 'waiting for the first mapped ping') + '</div></div>' +
       '<div class="card"><div class="label">INSTALLS MAPPED</div><div class="value">' + fmtN(inst.mapped) + '</div>' +
       '<div class="card-sub">' + fmtN(inst.unmapped) + ' unmapped / legacy rows</div>' +
@@ -512,7 +514,7 @@ window.__GEO_ISO__={"AD":["020","Andorra"],"AE":["784","United Arab Emirates"],"
         '</span>' +
       '</div>' +
       '<div class="globewrap" id="globeWrap"><canvas id="globeCanvas" aria-label="World globe of ' + esc(metricLabel) + ' by country"></canvas><div class="globe-tip" id="globeTip" hidden></div></div>' +
-      '<div class="globe-foot"><span>drag to spin &middot; hover a country</span><span>' + fmtN(total) + ' ' + esc(metricLabel) + ' in ' + fmtN(ranked.length) + ' countries</span></div>' +
+      '<div class="globe-foot"><span>drag to spin &middot; hover a country</span><span>' + fmtN(total) + ' ' + esc(geoPlural(total, metricOne, metricLabel)) + ' in ' + fmtN(ranked.length) + ' ' + geoPlural(ranked.length, 'country', 'countries') + '</span></div>' +
       '</div>';
 
     html += '<div class="card"><h2>TOP COUNTRIES <span class="count">' + esc(metricLabel + ' ' + rangeLabel) + '</span></h2>';
@@ -694,7 +696,7 @@ window.__GEO_ISO__={"AD":["020","Andorra"],"AE":["784","United Arab Emirates"],"
       var cnt = counts[it.code] || 0;
       var share = cnt > 0 && totalVal > 0 ? ' &middot; ' + (cnt / totalVal * 100).toFixed(1) + '%' : '';
       tip.innerHTML = '<b>' + esc(it.name) + '</b><span class="mono dim">' + esc(it.code) + '</span><div>' +
-        (cnt > 0 ? fmtN(cnt) + ' ' + esc(state.world.metric) + share : 'no mapped activity') + '</div>';
+        (cnt > 0 ? fmtN(cnt) + ' ' + esc(geoPlural(cnt, w.metric === 'downloads' ? 'download' : 'install', state.world.metric)) + share : 'no mapped activity') + '</div>';
       var wr = wrap.getBoundingClientRect();
       var tx = ev.clientX - wr.left + 14, ty = ev.clientY - wr.top + 14;
       tip.hidden = false;
