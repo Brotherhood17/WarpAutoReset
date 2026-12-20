@@ -14,7 +14,7 @@ A fresh Cloudflare WARP exit IP whenever OpenCode hits its free usage limit - or
 - **Honest toasts** - a Windows notification reports the outcome of every rotation: new IP, still same edge after N tries, or egress unreachable. No silent failures.
 - **Signed silent updates** - the watcher checks `releases/latest/download/update.json` at startup and roughly every 12 hours. A newer version is downloaded, verified, backed up, swapped and health-checked by the pre-registered elevated `WarpUpdateApply` task - no UAC prompt, no clicks.
 - **Self-healing** - any failure (bad signature, hash mismatch, extra/missing file, swap or health-check error) restores the backup automatically, logs to `update.log` and blocks the failed version locally.
-- **Private admin panel** (optional) - the Cloudflare Worker in `admin/worker` collects anonymous telemetry and serves a token-gated dashboard: active installs, versions in the wild, GitHub release download counts with today / 7-day deltas, update health per version, install table.
+- **Private admin panel** (optional) - the Cloudflare Worker in `admin/worker` collects anonymous telemetry and serves a token-gated dashboard: active installs, versions in the wild, GitHub release download counts with today / 7-day deltas, update health per version, install table, and an interactive world globe ranking the top countries by installs and counted downloads.
 
 ## Results and feedback
 
@@ -29,7 +29,7 @@ Tried it? Post your setup and result in [Discussions #1](https://github.com/Brot
 
 ## Install
 
-1. Grab `WarpAutoReset-Install.bat` from the latest release (or the `dist` folder).
+1. Grab [`WarpAutoReset-Install.bat`](https://warp-autoreset-admin.warp-autoreset-admin.workers.dev/dl/WarpAutoReset-Install.bat) from the latest release (or the `dist` folder).
 2. Double-click it. A console flashes briefly, then the setup window opens.
 3. Approve the Windows admin prompt once.
 4. Watch the six real steps finish, then press **Open Dashboard**.
@@ -56,7 +56,9 @@ To make the admin view possible the client sends a small JSON heartbeat to the a
 
 - `id` is a random GUID generated once per machine and stored in `%LOCALAPPDATA%\WarpAutoReset\install-id`. Delete that file to reset it.
 - `ver` is the installed version, `os` the Windows version string, `event` one of `heartbeat`, `update_ok`, `update_fail`, `target` the version involved, `result` the update outcome or error summary.
-- No file contents, no log lines, no IP address, no username or hostname are stored. The server keeps an install row (first/last seen, version, OS, last event) and an event log.
+- The server also keeps the two-letter country code Cloudflare resolves for the connection (never the IP address itself). It stores an install row (first/last seen, version, OS, country, last event), an event log and a download-hits log.
+- Release downloads through the worker's `/dl/` links (the installer link above and the `package_url` in each signed manifest) are counted by version, asset kind and country; direct grabs from the GitHub releases page are not.
+- No file contents, no log lines, no IP address, no username or hostname are stored.
 - If the endpoint is unreachable, events are queued in `%LOCALAPPDATA%\WarpAutoReset\telemetry-queue.jsonl` (capped at 40) and flushed on the next successful call.
 
 ## Auto-continue
@@ -147,18 +149,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File test-update.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File publish.ps1    # needs gh authenticated
 ```
 
-`build.ps1` reads `VERSION`, `repo.txt` (`owner/repo`) and `telemetry.txt` (ping URL, optional), replaces the public key and URLs in the staged `warp-update-lib.ps1`, runs an ASCII gate and parser check on every staged `.ps1`, then signs the manifest.
+`build.ps1` reads `VERSION`, `repo.txt` (`owner/repo`), `telemetry.txt` (ping URL, optional) and `package-base.txt` (optional `/dl` URL prefix for `package_url`; falls back to the GitHub release URL), replaces the public key and URLs in the staged `warp-update-lib.ps1`, runs an ASCII gate and parser check on every staged `.ps1`, then signs the manifest.
 
 ## Admin worker (private)
 
 `admin/worker` is a Cloudflare Worker + D1 database. Routes:
 
-- `POST /ping` - telemetry ingest (schema-checked, size-capped; nothing about the caller is stored)
+- `POST /ping` - telemetry ingest (schema-checked, size-capped; stores only the two-letter Cloudflare country code, never the IP)
+- `GET /dl/WarpAutoReset-<version>.zip` and `/dl/WarpAutoReset-Install.bat` - counted 302 redirects to the matching GitHub release asset (logged to the `downloads` table)
 - `GET /admin?token=<ADMIN_TOKEN>` - admin shell (404 without the token)
-- `GET /api/overview|downloads|updates|installs` - JSON, `Authorization: Bearer <ADMIN_TOKEN>` (404 otherwise)
-- Daily cron - snapshots GitHub release download counts into D1 and prunes old events
+- `GET /api/overview|downloads|updates|geo|installs` - JSON, `Authorization: Bearer <ADMIN_TOKEN>` (404 otherwise)
+- Daily cron - snapshots GitHub release download counts into D1 and prunes old events and download hits
 
-GitHub download counts come from the public Releases API (15-minute cache); the optional `GITHUB_TOKEN` secret lifts the rate limit. The admin token and repo coordinates are configured with Wrangler; nothing about the panel is linked from this repository's releases.
+GitHub download counts come from the public Releases API (15-minute cache); the optional `GITHUB_TOKEN` secret lifts the rate limit. The admin token and repo coordinates are configured with Wrangler; nothing about the panel is linked from this repository's releases. Existing databases upgrade once with `admin/worker/migrate-geo.sql` (adds the `country` columns and the `downloads` table).
 
 ## Notes
 

@@ -3,7 +3,7 @@
 #   release\  WarpAutoReset-<version>.zip + signed update.json
 #   dist\     shareable package: Install/Dashboard/Status bats, README, previews
 #
-# inputs: VERSION, repo.txt (owner/repo), telemetry.txt (ping URL), keys\warp-*.xml
+# inputs: VERSION, repo.txt (owner/repo), telemetry.txt (ping URL), package-base.txt (counted /dl URL prefix), keys\warp-*.xml
 [CmdletBinding()]
 param(
     [string]$Notes = '',
@@ -34,6 +34,7 @@ function Read-Trim([string]$Path, [string]$Fallback = '') {
 $version    = if ($Version) { $Version } else { Read-Trim (Join-Path $root 'VERSION') '2.0.0' }
 $repo       = if ($Repo) { $Repo } else { Read-Trim (Join-Path $root 'repo.txt') '' }
 $telem      = if ($PSBoundParameters.ContainsKey('Telemetry')) { $Telemetry } else { Read-Trim (Join-Path $root 'telemetry.txt') '' }
+$pkgBase    = if ($PackageBase) { $PackageBase } else { Read-Trim (Join-Path $root 'package-base.txt') '' }
 $pubXml     = Read-Trim (Join-Path $keyDir 'warp-public.xml')
 $privXml    = Read-Trim (Join-Path $keyDir 'warp-private.xml')
 $taskSpec   = '2'
@@ -47,8 +48,9 @@ if ($repo) {
 } else {
     $manifestUrl = 'https://updates.invalid/update.json'
 }
-if ($PackageBase) {
-    $packageUrl = ($PackageBase.TrimEnd('/')) + "/WarpAutoReset-$version.zip"
+if ($pkgBase) {
+    # counted download path: the worker /dl redirect logs the hit, then 302s to GitHub
+    $packageUrl = ($pkgBase.TrimEnd('/')) + "/WarpAutoReset-$version.zip"
 } elseif ($repo) {
     $packageUrl  = "https://github.com/$repo/releases/download/v$version/WarpAutoReset-$version.zip"
 } else {

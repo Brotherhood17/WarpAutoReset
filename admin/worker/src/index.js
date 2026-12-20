@@ -1,16 +1,18 @@
 // warp-autoreset-admin - Cloudflare Worker + D1 backend for the private admin panel.
 //
 // Routes:
-//   POST /ping                anonymous telemetry from WARP Auto-Rotate clients
+//   POST /ping                anonymous telemetry from WARP Auto-Rotate clients (country from request.cf)
+//   GET  /dl/<asset>          counted release-asset redirects (installer + versioned update zip)
 //   GET  /admin?token=...     admin shell (404 without ADMIN_TOKEN)
 //   GET  /api/overview        gated by "Authorization: Bearer <ADMIN_TOKEN>"
 //   GET  /api/downloads       release asset download counts + deltas (GitHub API, 15 min cache)
 //   GET  /api/updates         update health per version
+//   GET  /api/geo             installs + download hits by country
 //   GET  /api/installs        install table
 //
 // Secrets: ADMIN_TOKEN (required), GITHUB_TOKEN (optional, read-only, lifts API rate limit)
 // Vars:    GITHUB_REPO ("owner/repo")
-// Cron:    daily snapshot of GitHub download counts into D1 (snapshots), events pruned
+// Cron:    daily snapshot of GitHub download counts into D1 (snapshots), old events/downloads pruned
 
 import ADMIN_HTML from './admin.html';
 
@@ -22,6 +24,15 @@ function nowIso() { return new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'); }
 function utcDay(offsetDays = 0) {
   const d = new Date(Date.now() + offsetDays * 86400000);
   return d.toISOString().slice(0, 10);
+}
+
+// Cloudflare resolves the connection country at the edge. Only the two-letter
+// ISO code is kept; no IP address is stored. Pseudo codes (XX, T1) are dropped.
+function edgeCountry(request) {
+  try {
+    const raw = String((request.cf && request.cf.country) || '').toUpperCase();
+    return /^[A-Z]{2}$/.test(raw) && raw !== 'XX' ? raw : '';
+  } catch { return ''; }
 }
 
 function notFound() {
@@ -86,20 +97,23 @@ async function handlePing(request, env) {
     if (!Number.isNaN(t) && t <= now + 5 * 60000 && t >= now - 60 * 86400000) ts = new Date(t).toISOString().replace(/\.\d{3}Z$/, 'Z');
   }
 
+  const country = edgeCountry(request);
+
   try {
     const stmts = [
       env.DB.prepare(
-        `INSERT INTO installs (id, first_seen, last_seen, version, os, last_event, last_result)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO installs (id, first_seen, last_seen, version, os, country, last_event, last_result)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            last_seen   = excluded.last_seen,
            version     = CASE WHEN excluded.version <> '' THEN excluded.version ELSE installs.version END,
            os          = CASE WHEN excluded.os <> '' THEN excluded.os ELSE installs.os END,
+           country     = CASE WHEN excluded.country <> '' THEN excluded.country ELSE installs.country END,
            last_event  = excluded.last_event,
            last_result = excluded.last_result`
-      ).bind(id, serverTs, serverTs, ver, os, event, result),
-      env.DB.prepare(`INSERT INTO events (install_id, ts, ver, event, target, result) VALUES (?, ?, ?, ?, ?, ?)`)
-        .bind(id, ts, ver, event, target, result)
+      ).bind(id, serverTs, serverTs, ver, os, country, event, result),
+      env.DB.prepare(`INSERT INTO events (install_id, ts, ver, event, target, result, country) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+        .bind(id, ts, ver, event, target, result, country)
     ];
     const out = await env.DB.batch(stmts);
     for (const r of out) if (!r.success) return new Response(null, { status: 503 });
@@ -107,6 +121,38 @@ async function handlePing(request, env) {
   } catch (e) {
     return new Response(null, { status: 503 });
   }
+}
+
+// ---- /dl/*: counted release-asset redirects --------------------------------
+
+const RELEASE_PKG_RE = /^WarpAutoReset-(\d+\.\d+\.\d+)\.zip$/;
+
+async function handleDownload(request, env, name) {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return new Response('Method Not Allowed', { status: 405, headers: { Allow: 'GET, HEAD' } });
+  }
+  const repo = env.GITHUB_REPO || 'Brotherhood17/WarpAutoReset';
+  let asset = '', ver = '', target = '';
+  if (name === 'WarpAutoReset-Install.bat') {
+    asset = 'installer';
+    target = `https://github.com/${repo}/releases/latest/download/WarpAutoReset-Install.bat`;
+  } else {
+    const m = RELEASE_PKG_RE.exec(name);
+    if (!m) return notFound();
+    asset = 'package';
+    ver = m[1];
+    target = `https://github.com/${repo}/releases/download/v${ver}/${name}`;
+  }
+  if (request.method === 'GET') {
+    try {
+      await env.DB.prepare('INSERT INTO downloads (ts, day, ver, asset, country) VALUES (?, ?, ?, ?, ?)')
+        .bind(nowIso(), utcDay(0), ver, asset, edgeCountry(request)).run();
+    } catch { }
+  }
+  return new Response(null, {
+    status: 302,
+    headers: { Location: target, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }
+  });
 }
 
 // ---- GitHub releases + snapshots -------------------------------------------
@@ -386,6 +432,52 @@ async function apiUpdates(env) {
   });
 }
 
+async function apiGeo(env) {
+  const now = Date.now();
+  const d24 = new Date(now - 86400000).toISOString();
+  const d7 = new Date(now - 7 * 86400000).toISOString();
+  const batch = await env.DB.batch([
+    env.DB.prepare(
+      `SELECT country,
+              COUNT(*) AS all_n,
+              SUM(CASE WHEN last_seen >= ? THEN 1 ELSE 0 END) AS d7_n,
+              SUM(CASE WHEN last_seen >= ? THEN 1 ELSE 0 END) AS d24_n
+       FROM installs WHERE country <> '' GROUP BY country`).bind(d7, d24),
+    env.DB.prepare(
+      `SELECT SUM(CASE WHEN country = '' THEN 1 ELSE 0 END) AS unmapped,
+              SUM(CASE WHEN country <> '' THEN 1 ELSE 0 END) AS mapped
+       FROM installs`),
+    env.DB.prepare(
+      `SELECT country,
+              COUNT(*) AS all_n,
+              SUM(CASE WHEN ts >= ? THEN 1 ELSE 0 END) AS d7_n,
+              SUM(CASE WHEN ts >= ? THEN 1 ELSE 0 END) AS d24_n,
+              SUM(CASE WHEN asset = 'package' THEN 1 ELSE 0 END) AS pkg_n,
+              SUM(CASE WHEN asset = 'installer' THEN 1 ELSE 0 END) AS inst_n
+       FROM downloads WHERE country <> '' GROUP BY country`).bind(d7, d24),
+    env.DB.prepare(
+      `SELECT COUNT(*) AS n,
+              SUM(CASE WHEN country = '' THEN 1 ELSE 0 END) AS unmapped,
+              MAX(ts) AS last_ts
+       FROM downloads`)
+  ]);
+  const num = (v) => Number(v || 0);
+  const inst = (batch[0].results || []).map(r => ({
+    code: r.country, all: num(r.all_n), d7: num(r.d7_n), d24: num(r.d24_n)
+  }));
+  const instTot = (batch[1].results || [])[0] || {};
+  const dl = (batch[2].results || []).map(r => ({
+    code: r.country, all: num(r.all_n), d7: num(r.d7_n), d24: num(r.d24_n),
+    package: num(r.pkg_n), installer: num(r.inst_n)
+  }));
+  const dlTot = (batch[3].results || [])[0] || {};
+  return json({
+    generated_at: nowIso(),
+    installs: { mapped: num(instTot.mapped), unmapped: num(instTot.unmapped), countries: inst },
+    downloads: { total: num(dlTot.n), unmapped: num(dlTot.unmapped), last_hit_at: dlTot.last_ts || '', countries: dl }
+  });
+}
+
 async function apiInstalls(env, url) {
   let limit = parseInt(url.searchParams.get('limit') || '300', 10);
   if (!Number.isFinite(limit)) limit = 300;
@@ -393,12 +485,13 @@ async function apiInstalls(env, url) {
   const batch = await env.DB.batch([
     env.DB.prepare(`SELECT COUNT(*) AS n FROM installs`),
     env.DB.prepare(
-      `SELECT id, version, os, first_seen, last_seen, last_event, last_result
+      `SELECT id, version, os, country, first_seen, last_seen, last_event, last_result
        FROM installs ORDER BY last_seen DESC LIMIT ?`).bind(limit)
   ]);
   const total = Number(((batch[0].results || [])[0] || {}).n || 0);
   const rows = (batch[1].results || []).map(r => ({
-    id: r.id, version: r.version || '', os: r.os || '', first_seen: r.first_seen, last_seen: r.last_seen,
+    id: r.id, version: r.version || '', os: r.os || '', country: r.country || '',
+    first_seen: r.first_seen, last_seen: r.last_seen,
     last_event: r.last_event || '', last_result: r.last_result || ''
   }));
   return json({ generated_at: nowIso(), total, limit, installs: rows });
@@ -408,10 +501,12 @@ async function apiInstalls(env, url) {
 
 async function handleScheduled(env) {
   const gh = await getReleases(env, true);
+  const cutoff = new Date(Date.now() - 180 * 86400000).toISOString();
   try {
-    // keep events bounded: drop rows older than 180 days, then cap to the newest 50000
-    await env.DB.prepare(`DELETE FROM events WHERE ts < ?`).bind(new Date(Date.now() - 180 * 86400000).toISOString()).run();
+    // keep events/downloads bounded: drop rows older than 180 days, then cap events to the newest 50000
+    await env.DB.prepare(`DELETE FROM events WHERE ts < ?`).bind(cutoff).run();
     await env.DB.prepare(`DELETE FROM events WHERE id NOT IN (SELECT id FROM events ORDER BY id DESC LIMIT 50000)`).run();
+    await env.DB.prepare(`DELETE FROM downloads WHERE ts < ?`).bind(cutoff).run();
   } catch { }
   return gh;
 }
@@ -424,6 +519,7 @@ export default {
     const path = url.pathname.replace(/\/+$/, '') || '/';
 
     if (path === '/ping') return handlePing(request, env);
+    if (path.startsWith('/dl/')) return handleDownload(request, env, path.slice(4));
 
     if (path === '/admin') {
       if (request.method !== 'GET' && request.method !== 'HEAD') return notFound();
@@ -451,6 +547,7 @@ export default {
         if (path === '/api/overview') return await apiOverview(env);
         if (path === '/api/downloads') return await apiDownloads(env);
         if (path === '/api/updates') return await apiUpdates(env);
+        if (path === '/api/geo') return await apiGeo(env);
         if (path === '/api/installs') return await apiInstalls(env, url);
       } catch (e) {
         return json({ error: 'backend error', detail: String(e && e.message || e) }, 500);
