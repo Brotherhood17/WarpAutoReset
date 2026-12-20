@@ -2,7 +2,7 @@
 
 A fresh Cloudflare WARP exit IP whenever OpenCode hits its free usage limit - or on demand from a dark Windows dashboard with one big button. Signed updates install themselves silently in the background; the installer only needs to run once.
 
-![Dashboard](docs/preview-dashboard.png)
+![Dashboard](docs/preview-dashboard-2.0.7.png)
 
 ## What it does
 
