@@ -10,7 +10,7 @@ A fresh Cloudflare WARP exit IP whenever OpenCode hits its free usage limit - or
 - **Auto re-roll on same edge** - WARP's free pool often hands back the same (burned) IP. The watcher detects that, re-rolls automatically up to `max_rotate_attempts` times (default 4, max 8), and only stops when the egress IP actually changes.
 - **Auto-continue** - after a successful rotation the watcher brings the OpenCode terminal forward and types your prompt (default `continue`), so the model picks up where it left off without a keystroke.
 - **On demand** - press `ROTATE NOW` (or F5) on the dashboard, or type `/rotate` inside OpenCode. Rotations are capped at 6 per hour.
-- **Dashboard** - speedometer instrument cluster: a big dial whose needle rests on live WARP health (`100%` only when Cloudflare's trace says `warp=on` and WARP is connected; amber `TUNNEL UP - NOT ROUTING`; red `WARP OFF - DIRECT IP`) and revs to the redline while a rotation runs. Tell-tales for WARP client, egress route, watcher and rotate task; total / today / last-rotation odometers; the egress IP inside the dial (auto-fits IPv4 and IPv6); a glowing ROTATE NOW starter button; the trip-log history (`before -> after`, marked `NEW IP`, `SAME EDGE` or `FAILED`); COPY IP; INJECT PROMPT (when configured, posts a text file straight into the active OpenCode session - see [Prompt injection](#prompt-injection)); DIAGNOSE (copies version/task/WARP/log state for bug reports); FEEDBACK (opens the results thread on GitHub); and a footer with the installed version, update state and CHECK button.
+- **Dashboard** - speedometer instrument cluster: a big dial whose needle rests on live WARP health (`100%` only when Cloudflare's trace says `warp=on` and WARP is connected; amber `TUNNEL UP - NOT ROUTING`; red `WARP OFF - DIRECT IP`) and revs to the redline while a rotation runs. Tell-tales for WARP client, egress route, watcher and rotate task; total / today / last-rotation odometers; the egress IP inside the dial (auto-fits IPv4 and IPv6); a glowing ROTATE NOW starter button; the trip-log history (`before -> after`, marked `NEW IP`, `SAME EDGE` or `FAILED`); COPY IP; prompt button (`PICK PROMPT` on first use opens a file picker, then `INJECT PROMPT` posts the chosen file straight into the active OpenCode session - see [Prompt injection](#prompt-injection); a drop-in `prompt.txt` also works); DIAGNOSE (copies version/task/WARP/log state for bug reports); FEEDBACK (opens the results thread on GitHub); and a footer with the installed version, update state and CHECK button.
 - **Honest toasts** - a Windows notification reports the outcome of every rotation: new IP, still same edge after N tries, or egress unreachable. No silent failures.
 - **Signed silent updates** - the watcher checks `releases/latest/download/update.json` at startup and roughly every 12 hours. A newer version is downloaded, verified, backed up, swapped and health-checked by the pre-registered elevated `WarpUpdateApply` task - no UAC prompt, no clicks.
 - **Self-healing** - any failure (bad signature, hash mismatch, extra/missing file, swap or health-check error) restores the backup automatically, logs to `update.log` and blocks the failed version locally.
@@ -76,7 +76,11 @@ The file is `%LOCALAPPDATA%\WarpAutoReset\settings.json` and is created on first
 
 ## Prompt injection
 
-Add `inject_prompt_path` to `%LOCALAPPDATA%\WarpAutoReset\settings.json` and the dashboard footer gains an `INJECT PROMPT` button:
+The dashboard footer has a prompt button that posts a text file straight into the active OpenCode session through the local OpenCode v2 service API (`POST /api/session/{id}/prompt`) - no keyboard input, no clipboard, no input box, no focus change. There are three ways to give it a file, no JSON editing required:
+
+- **Pick it in the app** - the first time it reads `PICK PROMPT`. Click it, choose any UTF-8 text file, and the dashboard saves the path and sends it immediately. From then on the button reads `INJECT PROMPT`; right-click it for `Change prompt file...` or `Clear prompt file`.
+- **Drop-in file** - save your prompt as `%LOCALAPPDATA%\WarpAutoReset\prompt.txt`. The button picks it up automatically, including as a fallback when a configured path later disappears.
+- **Settings** - set `inject_prompt_path` in `%LOCALAPPDATA%\WarpAutoReset\settings.json` (the picker writes and clears this key for you):
 
 ```json
 {
@@ -85,10 +89,9 @@ Add `inject_prompt_path` to `%LOCALAPPDATA%\WarpAutoReset\settings.json` and the
 }
 ```
 
-- One click posts the whole file as the next user message, straight into the OpenCode session you are looking at, through the local OpenCode v2 service API (`POST /api/session/{id}/prompt`). No keyboard input, no clipboard, no input box, no focus change.
-- The file is read as UTF-8 on every click and sent verbatim, so edits apply immediately. `inject_prompt_path` is the only required key; the button stays hidden until it points at an existing file.
+- One click posts the whole file as the next user message. The file is read as UTF-8 on every click and sent verbatim, so edits apply immediately; when no file is configured or the configured path is missing (and there is no `prompt.txt`), the button returns to `PICK PROMPT`.
 - Target session: the OpenCode window title (`window_title` regex) supplies the tab title after `|` (for example `OC | Greeting` -> `Greeting`); the dashboard matches it against the newest sessions reported by the service, and falls back to the newest session if nothing matches. Set `inject_session_id` to pin one session explicitly.
-- Requires OpenCode v2 with its background service running (`%USERPROFILE%\.local\state\opencode\service.json`; the dashboard only talks to loopback URLs and never logs the service password). The button reports `NO OPENCODE` when the service is unreachable and `NO PROMPT FILE` when the file is missing.
+- Requires OpenCode v2 with its background service running (`%USERPROFILE%\.local\state\opencode\service.json`; the dashboard only talks to loopback URLs and never logs the service password). While sending the button reads `INJECTING...`, then `INJECTED` (or `NO OPENCODE` when the service is unreachable / `FAILED`).
 - The prompt appears in the conversation as a normal user turn once sent; only the typing and pasting are skipped. Works with OpenCode v2.6+ (older versions without `/api/session/{id}/prompt` return `FAILED`).
 
 ## Dashboard preview
@@ -163,5 +166,5 @@ GitHub download counts come from the public Releases API (15-minute cache); the 
 - Cloudflare reassigns from a small pool, so `SAME EDGE` happens; the watcher now re-rolls automatically up to `max_rotate_attempts` times before giving up and sending a toast. Auto-continue only fires on a real IP change.
 - Auto-continue needs the OpenCode window title to match `window_title` in `settings.json`. If your terminal names the tab differently, change the regex.
 - Rotation only counts as successful when Cloudflare's trace says `warp=on`. If WARP stays unregistered or disconnected, the raw ISP IP is never reported as a new IP: the watcher shows `WARP stayed disconnected`, retries registration with bounded timeouts, stops a wedged rotate task, and tries a user-level reconnect.
-- INJECT PROMPT talks only to the OpenCode v2 background service on loopback; the Basic password is read from `service.json` on each click and never written to any log.
+- The prompt button talks only to the OpenCode v2 background service on loopback; the Basic password is read from `service.json` on each click and never written to any log.
 - Per-user state (watcher log, update state, install id, telemetry queue) lives in `%LOCALAPPDATA%\WarpAutoReset` - never executed.

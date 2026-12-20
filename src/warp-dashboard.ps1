@@ -448,7 +448,7 @@ $xaml = @'
         <TextBlock x:Name="FooterBrand" Text="LABISTA  &#x00B7;  WARP AUTO-ROTATE" Foreground="#42586E" FontSize="10" VerticalAlignment="Center"/>
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
           <TextBlock x:Name="UpdateText" Text="" Foreground="#5F7891" FontSize="10" VerticalAlignment="Center" Margin="0,0,8,0"/>
-          <Button x:Name="InjectBtn" Style="{StaticResource InjectButton}" Content="INJECT PROMPT" Padding="8,3" Margin="0,0,8,0" ToolTip="Send the configured prompt file straight into the active OpenCode session" VerticalAlignment="Center" Visibility="Collapsed"/>
+          <Button x:Name="InjectBtn" Style="{StaticResource InjectButton}" Content="INJECT PROMPT" Padding="8,3" Margin="0,0,8,0" ToolTip="Send a prompt file straight into the active OpenCode session" VerticalAlignment="Center"/>
           <Button x:Name="FeedbackBtn" Style="{StaticResource GhostButton}" Content="FEEDBACK" Padding="8,3" Margin="0,0,8,0" ToolTip="Open the results and feedback thread on GitHub" VerticalAlignment="Center"/>
           <Button x:Name="DiagBtn" Style="{StaticResource GhostButton}" Content="DIAGNOSE" Padding="8,3" Margin="0,0,8,0" ToolTip="Copy diagnostics to clipboard (version, tasks, logs)" VerticalAlignment="Center"/>
           <Button x:Name="CheckBtn" Style="{StaticResource GhostButton}" Content="CHECK" Padding="8,3" Margin="0,0,12,0" ToolTip="Check for updates" VerticalAlignment="Center"/>
@@ -784,26 +784,111 @@ function Get-DiagnosticsText {
 }
 
 # ---- prompt injection (OpenCode v2 local service API) ----------------------
-# Configured through %LOCALAPPDATA%\WarpAutoReset\settings.json:
-#   inject_prompt_path  file to send as the next user message (button hidden if unset)
-#   inject_session_id   optional pin to one session; otherwise the session shown in
-#                       the OpenCode window title is used, falling back to newest
+# The prompt file is resolved in this order:
+#   1. settings.json inject_prompt_path (also written by PICK PROMPT)
+#   2. drop-in file %LOCALAPPDATA%\WarpAutoReset\prompt.txt
+# inject_session_id optionally pins one session; otherwise the session shown in
+# the OpenCode window title is used, falling back to newest.
 function Get-InjectConfig {
-    if (-not (Test-Path -LiteralPath $settingsFile)) { return $null }
     $raw = $null
-    try { $raw = [IO.File]::ReadAllText($settingsFile) | ConvertFrom-Json } catch { return $null }
-    if (-not $raw) { return $null }
+    if (Test-Path -LiteralPath $settingsFile) {
+        try { $raw = [IO.File]::ReadAllText($settingsFile, [Text.Encoding]::UTF8) | ConvertFrom-Json } catch { $raw = $null }
+    }
     $path = ''
-    if ($null -ne $raw.PSObject.Properties['inject_prompt_path']) { $path = ([string]$raw.inject_prompt_path).Trim() }
-    if (-not $path) { return $null }
     $sid = ''
-    if ($null -ne $raw.PSObject.Properties['inject_session_id']) { $sid = ([string]$raw.inject_session_id).Trim() }
     $title = '(?i)^(OC\b|OpenCode\b)'
-    if ($null -ne $raw.PSObject.Properties['window_title']) {
-        $t = ([string]$raw.window_title).Trim()
-        if ($t) { $title = $t }
+    if ($raw) {
+        if ($null -ne $raw.PSObject.Properties['inject_prompt_path']) { $path = ([string]$raw.inject_prompt_path).Trim() }
+        if ($null -ne $raw.PSObject.Properties['inject_session_id']) { $sid = ([string]$raw.inject_session_id).Trim() }
+        if ($null -ne $raw.PSObject.Properties['window_title']) {
+            $t = ([string]$raw.window_title).Trim()
+            if ($t) { $title = $t }
+        }
+    }
+    if ((-not $path) -or (-not (Test-Path -LiteralPath $path -PathType Leaf))) {
+        $dropIn = Join-Path (Split-Path -Parent $settingsFile) 'prompt.txt'
+        if (Test-Path -LiteralPath $dropIn -PathType Leaf) { $path = $dropIn }
     }
     return [pscustomobject]@{ Path = $path; SessionId = $sid; WindowTitle = $title }
+}
+
+function Save-InjectPath {
+    param([string]$Path)
+    if (-not $Path) { return $false }
+    $dir = Split-Path -Parent $settingsFile
+    try {
+        if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    } catch { return $false }
+    $raw = $null
+    if (Test-Path -LiteralPath $settingsFile) {
+        try {
+            $txt = [IO.File]::ReadAllText($settingsFile, [Text.Encoding]::UTF8)
+            if ($txt.Trim()) { $raw = $txt | ConvertFrom-Json }
+        } catch { return $false }
+    }
+    if (-not $raw) { $raw = New-Object psobject }
+    if ($null -eq $raw.PSObject.Properties['inject_prompt_path']) {
+        $raw | Add-Member -NotePropertyName 'inject_prompt_path' -NotePropertyValue $Path
+    } else {
+        $raw.inject_prompt_path = $Path
+    }
+    try {
+        $json = ($raw | ConvertTo-Json -Depth 8) + "`n"
+        [IO.File]::WriteAllText($settingsFile, $json, (New-Object Text.UTF8Encoding($false)))
+        return $true
+    } catch { return $false }
+}
+
+function Clear-InjectPath {
+    if (-not (Test-Path -LiteralPath $settingsFile)) { return }
+    $raw = $null
+    try {
+        $txt = [IO.File]::ReadAllText($settingsFile, [Text.Encoding]::UTF8)
+        if ($txt.Trim()) { $raw = $txt | ConvertFrom-Json }
+    } catch { return }
+    if (-not $raw) { return }
+    if ($null -eq $raw.PSObject.Properties['inject_prompt_path']) { return }
+    try {
+        $raw.PSObject.Properties.Remove('inject_prompt_path')
+        $json = ($raw | ConvertTo-Json -Depth 8) + "`n"
+        [IO.File]::WriteAllText($settingsFile, $json, (New-Object Text.UTF8Encoding($false)))
+    } catch { }
+}
+
+function Select-PromptFile {
+    try {
+        $dlg = New-Object Microsoft.Win32.OpenFileDialog
+        $dlg.Title = 'Choose the prompt file to inject'
+        $dlg.Filter = 'Text files (*.txt)|*.txt|All files (*.*)|*.*'
+        $dlg.CheckFileExists = $true
+        $dlg.Multiselect = $false
+        $ok = $false
+        try { $ok = $dlg.ShowDialog($win) } catch { $ok = $dlg.ShowDialog() }
+        if ($ok -and $dlg.FileName) { return [string]$dlg.FileName }
+    } catch { }
+    return $null
+}
+
+function Update-InjectIdle {
+    param([switch]$Force)
+    if ($script:injectBusy -or $script:injectResetAt) { return }
+    $cfg = Get-InjectConfig
+    $has = $false
+    if ($cfg -and $cfg.Path) { $has = Test-Path -LiteralPath $cfg.Path -PathType Leaf }
+    if ($has) {
+        $label = 'INJECT PROMPT'
+        $tip   = "Send $(Split-Path -Leaf $cfg.Path) straight into the active OpenCode session (right-click to change)"
+    } else {
+        $label = 'PICK PROMPT'
+        $tip   = 'Choose a text file to send into the active OpenCode session (right-click to change)'
+    }
+    $key = $label + '|' + $tip
+    $ib = Ui 'InjectBtn'
+    if (-not $Force -and $script:injectIdleKey -eq $key -and [string]$ib.Content -eq $label -and [string]$ib.ToolTip -eq $tip) { return }
+    $script:injectIdleKey = $key
+    $ib.Content = $label
+    $ib.Foreground = Br $script:C.Cyan
+    $ib.ToolTip = $tip
 }
 
 function Get-OpenCodeService {
@@ -856,7 +941,7 @@ function Resolve-InjectSession {
 
 function Send-InjectPrompt {
     $cfg = Get-InjectConfig
-    if (-not $cfg) { return 'nofile' }
+    if (-not $cfg -or -not $cfg.Path) { return 'nofile' }
     if (-not (Test-Path -LiteralPath $cfg.Path -PathType Leaf)) { return 'nofile' }
     $text = ''
     try { $text = [IO.File]::ReadAllText($cfg.Path, [Text.Encoding]::UTF8) } catch { return 'failed' }
@@ -891,6 +976,8 @@ $script:diagResetAt   = $null
 $script:injectBusy    = $false
 $script:injectDue     = $null
 $script:injectResetAt = $null
+$script:injectIdleKey = ''
+$script:injectProbeAt = [datetime]::MinValue
 $script:statusCode    = [IO.File]::ReadAllText($statusScript)
 $script:checking      = $false
 $script:checkUntil    = $null
@@ -1245,11 +1332,11 @@ function Invoke-Tick {
     }
     if ($script:injectResetAt -and $now -ge $script:injectResetAt) {
         $script:injectResetAt = $null
-        if (-not $script:injectBusy) {
-            $ib = Ui 'InjectBtn'
-            $ib.Content = 'INJECT PROMPT'
-            $ib.Foreground = Br $script:C.Cyan
-        }
+        if (-not $script:injectBusy) { Update-InjectIdle }
+    }
+    if (-not $script:injectBusy -and -not $script:injectResetAt -and $now -ge $script:injectProbeAt) {
+        $script:injectProbeAt = $now.AddSeconds(2)
+        try { Update-InjectIdle } catch { }
     }
 }
 
@@ -1286,14 +1373,49 @@ function Invoke-Tick {
 })
 (Ui 'InjectBtn').Add_Click({
     if ($script:injectBusy) { return }
+    $ib = Ui 'InjectBtn'
+    $cfg = Get-InjectConfig
+    $has = ($cfg -and $cfg.Path -and (Test-Path -LiteralPath $cfg.Path -PathType Leaf))
+    if (-not $has) {
+        $picked = Select-PromptFile
+        if (-not $picked) { Update-InjectIdle -Force; return }
+        if (-not (Save-InjectPath $picked)) {
+            $ib.Content = 'FAILED'
+            $ib.Foreground = Br $script:C.Red
+            $script:injectResetAt = (Get-Date).AddMilliseconds(1700)
+            return
+        }
+    }
     $script:injectBusy = $true
     $script:injectDue = (Get-Date).AddMilliseconds(120)
     $script:injectResetAt = $null
-    $ib = Ui 'InjectBtn'
     $ib.IsEnabled = $false
     $ib.Content = 'INJECTING...'
     $ib.Foreground = Br $script:C.Cyan
 })
+try {
+    $imenu = New-Object System.Windows.Controls.ContextMenu
+    $ipick = New-Object System.Windows.Controls.MenuItem
+    $ipick.Header = 'Change prompt file...'
+    $ipick.Add_Click({
+        if ($script:injectBusy) { return }
+        $picked = Select-PromptFile
+        if ($picked) {
+            [void](Save-InjectPath $picked)
+            try { Update-InjectIdle -Force } catch { }
+        }
+    })
+    $iclear = New-Object System.Windows.Controls.MenuItem
+    $iclear.Header = 'Clear prompt file'
+    $iclear.Add_Click({
+        if ($script:injectBusy) { return }
+        Clear-InjectPath
+        try { Update-InjectIdle -Force } catch { }
+    })
+    [void]$imenu.Items.Add($ipick)
+    [void]$imenu.Items.Add($iclear)
+    (Ui 'InjectBtn').ContextMenu = $imenu
+} catch { }
 (Ui 'CheckBtn').Add_Click({
     if ($script:checking) { return }
     if (-not (Test-Path -LiteralPath $checkScript)) { return }
@@ -1328,13 +1450,7 @@ $win.Add_Closed({
     try { $script:mutex.ReleaseMutex() } catch { }
 })
 
-try {
-    $icfg = Get-InjectConfig
-    if ($icfg -and (Test-Path -LiteralPath $icfg.Path -PathType Leaf)) {
-        (Ui 'InjectBtn').Visibility = [Windows.Visibility]::Visible
-        (Ui 'InjectBtn').ToolTip = "Send $(Split-Path -Leaf $icfg.Path) straight into the active OpenCode session"
-    }
-} catch { }
+try { Update-InjectIdle -Force } catch { }
 try { Initialize-Gauge } catch {
     try { (Ui 'FooterUpdated').Text = 'gauge init error: ' + $_.Exception.Message } catch { }
 }
