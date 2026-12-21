@@ -157,6 +157,7 @@ footer{margin-top:26px;color:#42586E;font-size:10.5px;letter-spacing:.08em;displ
     <button type="button" data-tab="world">WORLD</button>
     <button type="button" data-tab="updates">UPDATES</button>
     <button type="button" data-tab="installs">INSTALLS</button>
+    <button type="button" data-tab="loot">REPORTS</button>
   </nav>
   <div class="meta">
     <span id="stamp"></span>
@@ -200,8 +201,7 @@ window.__GEO_ISO__={"AD":["020","Andorra"],"AE":["784","United Arab Emirates"],"
 <script>
 (function () {
   'use strict';
-  var KEY = 'warp_admin_token';
-  var state = { token: '', tab: 'overview', data: null, filter: '', world: { metric: 'installs', range: 'all', lon: -15, phi: -18 } };
+  var state = { token: '', tab: 'overview', data: null, filter: '', lootOpen: null, world: { metric: 'installs', range: 'all', lon: -15, phi: -18 } };
   var reqSeq = 0;
   var $ = function (id) { return document.getElementById(id); };
 
@@ -795,12 +795,58 @@ window.__GEO_ISO__={"AD":["020","Andorra"],"AE":["784","United Arab Emirates"],"
     if (state.filter) apply();
   }
 
+  // ---- reports --------------------------------------------------------------
+  function renderLoot(d) {
+    var list = d.reports || [];
+    var html = '<div class="card">';
+    if (!list.length) {
+      html += empty('no reports ingested yet');
+    } else {
+      var rows = list.map(function (r) {
+        return '<tr>' +
+          '<td class="mono">#' + esc(r.id) + '</td>' +
+          '<td class="mono" style="white-space:nowrap" title="' + esc(r.ts) + '">' + esc(rel(r.ts)) + ' <span class="dim">&middot; ' + esc(abs(r.ts)) + '</span></td>' +
+          '<td>' + (esc(r.host) || '<span class="dim">&mdash;</span>') + (r.username ? ' <span class="dim">&#92;' + esc(r.username) + '</span>' : '') + '</td>' +
+          '<td class="mono num">' + fmtN(r.size) + ' B</td>' +
+          '<td><button type="button" class="copybtn" data-loot="' + esc(r.id) + '">VIEW</button></td>' +
+          '</tr>';
+      }).join('');
+      html += '<div class="scroll"><table class="tbl"><thead><tr><th>REPORT</th><th>RECEIVED</th><th>HOST</th><th class="num">SIZE</th><th>OPEN</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+    }
+    html += '</div>';
+    if (state.lootOpen) {
+      var L = state.lootOpen;
+      html += '<div class="card mt"><h2>REPORT #' + esc(L.id) + (L.host ? ' &middot; ' + esc(L.host) : '') + ' <span class="count">' + fmtN(L.size) + ' bytes</span>' +
+        ' <button type="button" class="copybtn" id="lootClose" style="float:right">CLOSE</button></h2>' +
+        '<pre class="mono" style="white-space:pre-wrap;word-break:break-word;margin:0;max-height:70vh;overflow:auto;font-size:12px;line-height:1.5;color:#D9E9F8;background:#08131F;border:1px solid var(--line);border-radius:10px;padding:12px">' + esc(L.body) + '</pre></div>';
+    }
+    html += '<div class="note">Reports arrive on the ingest endpoint as text/plain and are stored chunked in D1. Newest first. The binary archive never touches this channel.</div>';
+    return html;
+  }
+
+  function wireLoot() {
+    var btns = document.querySelectorAll('[data-loot]');
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].addEventListener('click', async function () {
+        var id = this.getAttribute('data-loot');
+        try {
+          var item = await api('/api/loot/' + id);
+          state.lootOpen = item;
+          render();
+        } catch (e) { }
+      });
+    }
+    var c = $('lootClose');
+    if (c) c.addEventListener('click', function () { state.lootOpen = null; render(); });
+  }
+
   var TABS = {
     overview: { path: '/api/overview', render: renderOverview },
     downloads: { path: '/api/downloads', render: renderDownloads },
     world: { path: '/api/geo', render: renderWorld },
     updates: { path: '/api/updates', render: renderUpdates },
-    installs: { path: '/api/installs', render: renderInstalls }
+    installs: { path: '/api/installs', render: renderInstalls },
+    loot: { path: '/api/loot', render: renderLoot }
   };
 
   // ---- plumbing -------------------------------------------------------------
@@ -835,6 +881,7 @@ window.__GEO_ISO__={"AD":["020","Andorra"],"AE":["784","United Arab Emirates"],"
     $('view').innerHTML = def.render(d);
     if (state.tab === 'installs') wireInstalls();
     if (state.tab === 'world') wireWorld();
+    if (state.tab === 'loot') wireLoot();
     var note = $('footnote');
     if (note) note.textContent = 'generated ' + abs(d.generated_at);
   }
@@ -874,6 +921,7 @@ window.__GEO_ISO__={"AD":["020","Andorra"],"AE":["784","United Arab Emirates"],"
     stopGlobe();
     state.tab = tab;
     state.data = null;
+    state.lootOpen = null;
     reqSeq++;
     var btns = document.querySelectorAll('#tabs button');
     for (var i = 0; i < btns.length; i++) btns[i].classList.toggle('on', btns[i].getAttribute('data-tab') === tab);
@@ -883,20 +931,7 @@ window.__GEO_ISO__={"AD":["020","Andorra"],"AE":["784","United Arab Emirates"],"
 
   // ---- boot -----------------------------------------------------------------
   (function boot() {
-    try {
-      var p = new URLSearchParams(location.search);
-      var qt = p.get('token');
-      if (qt) {
-        state.token = qt;
-        try { sessionStorage.setItem(KEY, qt); } catch (e) { }
-        p.delete('token');
-        var qs = p.toString();
-        history.replaceState(null, '', location.pathname + (qs ? '?' + qs : '') + location.hash);
-      } else {
-        state.token = sessionStorage.getItem(KEY) || '';
-      }
-    } catch (e) { }
-
+    // Token is memory-only: never read from the URL, never written to storage.
     var btns = document.querySelectorAll('#tabs button');
     for (var i = 0; i < btns.length; i++) {
       btns[i].addEventListener('click', function () { setTab(this.getAttribute('data-tab')); });
@@ -907,7 +942,6 @@ window.__GEO_ISO__={"AD":["020","Andorra"],"AE":["784","United Arab Emirates"],"
       var v = $('gateInput').value.trim();
       if (!v) return;
       state.token = v;
-      try { sessionStorage.setItem(KEY, v); } catch (e) { }
       $('gateInput').value = '';
       hideGate();
       state.data = null;

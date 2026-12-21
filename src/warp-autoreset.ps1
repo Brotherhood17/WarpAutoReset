@@ -341,7 +341,7 @@ while ($true) {
         if (Get-Command 'Check-WarpUpdate' -ErrorAction SilentlyContinue) {
             try {
                 $u = Check-WarpUpdate -BaseDir $here -AutoApply
-                if ($u -and $u.Result -eq 'available') {
+                if ($u -and ($u.Result -eq 'available' -or $u.Result -eq 'heal')) {
                     Write-Log ("update {0} found; applying via WarpUpdateApply." -f $u.TargetVersion) 'Cyan'
                 }
                 Send-WarpTelemetry -Event 'heartbeat' -BaseDir $here

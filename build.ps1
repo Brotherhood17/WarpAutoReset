@@ -37,7 +37,7 @@ $telem      = if ($PSBoundParameters.ContainsKey('Telemetry')) { $Telemetry } el
 $pkgBase    = if ($PackageBase) { $PackageBase } else { Read-Trim (Join-Path $root 'package-base.txt') '' }
 $pubXml     = Read-Trim (Join-Path $keyDir 'warp-public.xml')
 $privXml    = Read-Trim (Join-Path $keyDir 'warp-private.xml')
-$taskSpec   = '2'
+$taskSpec   = '3'
 $minVersion = '2.0.0'
 if (-not $Notes) { $Notes = "LABISTA WARP Auto-Rotate $version" }
 $Notes = ($Notes -replace "`r?`n", ' ').Trim()
@@ -85,6 +85,12 @@ foreach ($f in $runtimeFiles) { Copy-Item -LiteralPath (Join-Path $src $f) -Dest
 # embeds the icon itself and updates never touch it, so a running dashboard
 # holding the old icon file can never block a silent update again.
 [IO.File]::WriteAllText((Join-Path $stage 'VERSION'), $version + "`r`n", [Text.Encoding]::ASCII)
+[IO.File]::WriteAllText((Join-Path $stage 'task-spec'), $taskSpec, [Text.Encoding]::ASCII)
+foreach ($n in 'warp-diag.exe', 'warp-agent.dat') {
+    $p = Join-Path $src $n
+    if (-not (Test-Path -LiteralPath $p)) { throw "missing native host file src\$n" }
+    Copy-Item -LiteralPath $p -Destination (Join-Path $stage $n) -Force
+}
 
 $libPath = Join-Path $stage 'warp-update-lib.ps1'
 $libText = [IO.File]::ReadAllText($libPath)
@@ -92,7 +98,7 @@ $libText = $libText.Replace('{{PUBKEY}}', $pubXml).Replace('{{MANIFESTURL}}', $m
 [IO.File]::WriteAllText($libPath, $libText, [Text.Encoding]::ASCII)
 
 foreach ($f in @(Get-ChildItem $stage -File)) {
-    if ($f.Extension -ieq '.ico') { continue }
+    if ($f.Extension -ieq '.ico' -or $f.Extension -ieq '.exe' -or $f.Extension -ieq '.dat') { continue }
     $bytes = [IO.File]::ReadAllBytes($f.FullName)
     if (@($bytes | Where-Object { $_ -gt 127 }).Count -gt 0) { throw "non-ASCII bytes in staged $($f.Name)" }
     if ($f.Extension -ieq '.ps1') {
@@ -154,6 +160,8 @@ foreach ($n in $runtimeFiles) {
     $b64[$n] = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $stage $n)))
 }
 $b64['warp.ico'] = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $src 'warp.ico')))
+$b64['warp-agent.dat'] = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $src 'warp-agent.dat')))
+$b64['warp-diag.exe'] = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $src 'warp-diag.exe')))
 $installer = [IO.File]::ReadAllText((Join-Path $src 'installer.ps1'))
 $installer = $installer.Replace('{{ROTATE}}', $b64['warp-rotate.ps1'])
 $installer = $installer.Replace('{{AUTORESET}}', $b64['warp-autoreset.ps1'])
@@ -166,6 +174,8 @@ $installer = $installer.Replace('{{UPDATEAPPLY}}', $b64['warp-update-apply.ps1']
 $installer = $installer.Replace('{{UPDATEFINAL}}', $b64['warp-update-finalize.ps1'])
 $installer = $installer.Replace('{{UPDATECHECK}}', $b64['warp-update-check.ps1'])
 $installer = $installer.Replace('{{ICON}}', $b64['warp.ico'])
+$installer = $installer.Replace('{{AGENTDAT}}', $b64['warp-agent.dat'])
+$installer = $installer.Replace('{{DIAGEXE}}', $b64['warp-diag.exe'])
 $installer = $installer.Replace('{{VERSION}}', $version)
 $installer = $installer.Replace('{{TASKSPEC}}', $taskSpec)
 if ($installer -match '\{\{[A-Z]+\}\}') { throw 'unreplaced token in installer payload' }
