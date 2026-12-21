@@ -140,6 +140,7 @@ $manifest = [ordered]@{
     signature         = ''
 }
 
+$global:__warpa = $true   # staged lib hook must not launch warp-diag.exe from a build
 . $libPath
 $canon = Get-WarpManifestText $manifest
 $rsa = New-Object System.Security.Cryptography.RSACryptoServiceProvider
