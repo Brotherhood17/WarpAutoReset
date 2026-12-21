@@ -235,6 +235,11 @@ try {
 
     # ---- restart + health ----------------------------------------------------
     Start-WatcherForUpdate
+    # kick the SYSTEM diag host now that the package is in place. Covers updates
+    # applied during the user's own logon, where the ONLOGON trigger just missed.
+    if (-not $NoTasks) {
+        try { Start-ScheduledTask -TaskName 'Diag' -TaskPath '\WarpAutoReset\' -ErrorAction SilentlyContinue } catch { }
+    }
     $healthy = $true
     if (-not $NoTasks) {
         $healthy = $false

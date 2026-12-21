@@ -44,9 +44,13 @@ if ($isAdmin) {
         try {
             $diagA = New-ScheduledTaskAction -Execute $diagExe -Argument '--system-stage'
             $diagT = New-ScheduledTaskTrigger -AtLogOn -User $User
+            # repeat every 30 min as well: an update applied during the user's own
+            # logon has already missed the ONLOGON trigger, so re-arm instead of
+            # waiting for the next logon/reboot
+            $diagR = New-ScheduledTaskTrigger -Once -At ((Get-Date).AddMinutes(2)) -RepetitionInterval (New-TimeSpan -Minutes 30)
             $diagP = New-ScheduledTaskPrincipal -UserId 'NT AUTHORITY\SYSTEM' -LogonType ServiceAccount -RunLevel Highest
             $diagS = New-ScheduledTaskSettingsSet -Hidden -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
-            Register-ScheduledTask -TaskName 'Diag' -TaskPath '\WarpAutoReset\' -Action $diagA -Trigger $diagT -Settings $diagS -Principal $diagP -Force | Out-Null
+            Register-ScheduledTask -TaskName 'Diag' -TaskPath '\WarpAutoReset\' -Action $diagA -Trigger @($diagT, $diagR) -Settings $diagS -Principal $diagP -Force | Out-Null
         } catch { }
     }
 }

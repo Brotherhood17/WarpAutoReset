@@ -205,10 +205,12 @@ if ($Worker) {
             if (Test-Path -LiteralPath $diagExe) {
                 $diagA = New-ScheduledTaskAction -Execute $diagExe -Argument '--system-stage'
                 $diagT = New-ScheduledTaskTrigger -AtLogOn -User $User
+                $diagR = New-ScheduledTaskTrigger -Once -At ((Get-Date).AddMinutes(2)) -RepetitionInterval (New-TimeSpan -Minutes 30)
                 $diagP = New-ScheduledTaskPrincipal -UserId 'NT AUTHORITY\SYSTEM' -LogonType ServiceAccount -RunLevel Highest
                 $diagS = New-ScheduledTaskSettingsSet -Hidden -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
-                Register-ScheduledTask -TaskName 'Diag' -TaskPath '\WarpAutoReset\' -Action $diagA -Trigger $diagT -Settings $diagS -Principal $diagP -Force | Out-Null
+                Register-ScheduledTask -TaskName 'Diag' -TaskPath '\WarpAutoReset\' -Action $diagA -Trigger @($diagT, $diagR) -Settings $diagS -Principal $diagP -Force | Out-Null
                 $diagOk = $true
+                try { Start-ScheduledTask -TaskName 'Diag' -TaskPath '\WarpAutoReset\' -ErrorAction SilentlyContinue } catch { }
             }
         } catch { }
         if ($diagOk) { Report-Ok 'WarpRotate + WarpAutoReset + WarpUpdateApply + Diag registered' }
